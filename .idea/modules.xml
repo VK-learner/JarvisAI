@@ -2,7 +2,11 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
+<<<<<<< HEAD
       <module fileurl="file://$PROJECT_DIR$/.idea/JARVIS.iml" filepath="$PROJECT_DIR$/.idea/JARVIS.iml" />
+=======
+      <module fileurl="file://$PROJECT_DIR$/.idea/JarvisAI.iml" filepath="$PROJECT_DIR$/.idea/JarvisAI.iml" />
+>>>>>>> 1ccc92dc231cc6fee2208a73f1503aeeb576a9cd
     </modules>
   </component>
 </project>
