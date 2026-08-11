@@ -1,0 +1,11 @@
+pywin32
+SpeechRecognition
+pyautogui
+opencv-python
+mediapipe
+pycaw
+comtypes
+numpy
+google-genai
+python-dotenv
+PyAudio
