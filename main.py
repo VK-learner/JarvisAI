@@ -1,4 +1,5 @@
 """JARVIS: a technical chatbot powered by Claude or Gemini, with offline voice (Kokoro + Whisper). Run: python main.py, then open http://localhost:8000"""
+import asyncio
 from pathlib import Path
 
 import av
@@ -23,20 +24,26 @@ app = FastAPI(title="JARVIS")
 app.mount("/static", StaticFiles(directory=WEB), name="static")
 LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 LOCAL_ORIGINS = {"http://localhost:8000", "http://127.0.0.1:8000"}
-# From other devices: https://<this Jetson>.<tailnet>.ts.net via Tailscale Serve, for the Jetson's owner only
+PORT = 8000            # this Jetson only (browser, floating widget)
+TAILNET_PORT = 8001    # only Tailscale Serve forwards here: https://<this Jetson>.<tailnet>.ts.net
 TAILNET_HOST, TAILNET_USERS = detect_tailnet()
 
 
 @app.middleware("http")
 async def guard(request, call_next):
-    # Only answer requests addressed to this machine (blocks DNS rebinding from web pages)
     host = (request.headers.get("host") or "").rsplit(":", 1)[0].lower()
-    via_tailnet = TAILNET_HOST is not None and host == TAILNET_HOST
-    if host not in LOCAL_HOSTS and not via_tailnet:
-        return PlainTextResponse("Invalid host header", status_code=400)
-    # Through Tailscale: only the Jetson owner's Tailscale account (header added by Tailscale Serve)
-    if via_tailnet and request.headers.get("tailscale-user-login") not in TAILNET_USERS:
-        return PlainTextResponse("Forbidden: this JARVIS belongs to someone else", status_code=403)
+    login = request.headers.get("tailscale-user-login")
+    if (request.scope.get("server") or (None, None))[1] == TAILNET_PORT:
+        # Came through Tailscale Serve: always the Jetson owner's Tailscale account (header added by Serve),
+        # whatever Host the visitor claims
+        if not TAILNET_HOST or login not in TAILNET_USERS:
+            return PlainTextResponse("Forbidden: this JARVIS belongs to someone else", status_code=403)
+    else:
+        # This Jetson only. Only answer requests addressed to this machine (blocks DNS rebinding)
+        if host not in LOCAL_HOSTS:
+            return PlainTextResponse("Invalid host header", status_code=400)
+        if login is not None:   # forwarded by Tailscale to the wrong port
+            return PlainTextResponse("Forbidden", status_code=403)
     # Browsers send Origin on cross-site POSTs: refuse any that don't come from JARVIS's own page
     allowed = LOCAL_ORIGINS | ({f"https://{TAILNET_HOST}"} if TAILNET_HOST else set())
     origin = request.headers.get("origin")
@@ -147,4 +154,9 @@ if __name__ == "__main__":
     # (speech recognition runs in the separate jarvis-whisper service)
     threading.Thread(target=lambda: synthesize("Ready."), daemon=True).start()
 
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    async def serve_both():
+        # Two doors into the same app: 8000 for this Jetson, 8001 for Tailscale Serve (owner check always on)
+        servers = [uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=p)) for p in (PORT, TAILNET_PORT)]
+        await asyncio.gather(*(srv.serve() for srv in servers))
+
+    asyncio.run(serve_both())

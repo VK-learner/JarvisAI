@@ -197,7 +197,10 @@ def test_auto_passes_spoken_flag(client, monkeypatch):
 
 
 # ---------- use from other devices through Tailscale Serve ----------
+# Tailscale Serve forwards to a separate port (TAILNET_PORT) where the owner check always applies;
+# the local port refuses anything that came through Tailscale.
 TS = "jetson.example-tailnet.ts.net"
+OWNER = {"tailscale-user-login": "owner@example.com"}
 
 
 @pytest.fixture
@@ -206,27 +209,41 @@ def tailnet(monkeypatch):
     monkeypatch.setattr(main, "TAILNET_USERS", {"owner@example.com"})
 
 
-def test_tailnet_owner_can_use_jarvis(client, tailnet):
-    h = {"host": TS, "origin": f"https://{TS}", "tailscale-user-login": "owner@example.com"}
-    assert client.get("/", headers=h).status_code == 200
-    r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]}, headers=h)
-    assert r.status_code == 200
+@pytest.fixture
+def remote(tailnet):   # a request arriving on the Tailscale port
+    return TestClient(main.app, base_url=f"http://{TS}:{main.TAILNET_PORT}")
 
 
-def test_tailnet_other_people_are_refused(client, tailnet):
-    for login in ("someone-else@example.com", None):
-        h = {"host": TS}
-        if login:
-            h["tailscale-user-login"] = login
-        assert client.get("/", headers=h).status_code == 403
-        assert client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]},
-                           headers=h).status_code == 403
+def _chat(c, **kw):
+    return c.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]}, **kw)
 
 
-def test_tailnet_name_not_accepted_when_tailscale_is_off(client, monkeypatch):
+def test_tailnet_owner_can_use_jarvis(client, remote):
+    assert remote.get("/", headers=OWNER).status_code == 200
+    assert _chat(remote, headers={**OWNER, "origin": f"https://{TS}"}).status_code == 200
+
+
+def test_tailnet_other_people_are_refused(client, remote):
+    for h in ({"tailscale-user-login": "someone-else@example.com"}, {}):
+        assert remote.get("/", headers=h).status_code == 403
+        assert _chat(remote, headers=h).status_code == 403
+
+
+def test_tailnet_port_ignores_a_faked_localhost_host(client, remote):
+    # someone on the tailnet sends Host: localhost to skip the owner check
+    assert remote.get("/", headers={"host": "localhost"}).status_code == 403
+    assert _chat(remote, headers={"host": "127.0.0.1"}).status_code == 403
+
+
+def test_local_port_refuses_requests_that_came_through_tailscale(client, tailnet):
+    assert client.get("/", headers=OWNER).status_code == 403
+    assert client.get("/", headers={"host": TS, **OWNER}).status_code == 400
+
+
+def test_tailnet_port_refused_when_tailscale_is_off(monkeypatch):
     monkeypatch.setattr(main, "TAILNET_HOST", None)
-    r = client.get("/", headers={"host": TS, "tailscale-user-login": "owner@example.com"})
-    assert r.status_code == 400
+    c = TestClient(main.app, base_url=f"http://{TS}:{main.TAILNET_PORT}")
+    assert c.get("/", headers=OWNER).status_code == 403
 
 
 def test_localhost_still_needs_no_login(client, tailnet):

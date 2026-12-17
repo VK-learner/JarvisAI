@@ -45,8 +45,9 @@ and speech recognition. Most of the wait is the AI starting its answer.
 With Tailscale on the Jetson and your Windows PC or phone, JARVIS can be opened at
 `https://<jetson-name>.<tailnet>.ts.net` (the full page, including the mic and voice: it is HTTPS).
 One-time setup on the Jetson: enable Serve and HTTPS for the tailnet in the Tailscale admin, then
-`sudo tailscale serve --bg --yes 8000`. JARVIS answers only the Tailscale account that owns the Jetson
-(Tailscale Serve adds a `Tailscale-User-Login` header; see `jarvis/tailnet.py`). Turn it off with
+`sudo tailscale serve --bg --yes 8001`. Port 8001 is a separate door used only by Tailscale Serve: there
+JARVIS always requires the Tailscale account that owns the Jetson (Serve adds a `Tailscale-User-Login`
+header; see `jarvis/tailnet.py`). Port 8000 is for the Jetson itself and refuses forwarded requests. Turn it off with
 `sudo tailscale serve --https=443 off`.
 
 ## How it is built
@@ -80,8 +81,9 @@ One-time setup on the Jetson: enable Serve and HTTPS for the tailnet in the Tail
 
 ### Safety
 
-- The server listens on 127.0.0.1 only, accepts only `localhost` host names (plus the Jetson's Tailscale name,
-  for its owner's Tailscale account only), and refuses POSTs from other websites (Origin check).
+- The server listens on 127.0.0.1 only. Port 8000 (this Jetson) accepts only `localhost` host names; port 8001
+  (Tailscale Serve only) always requires the owner's Tailscale account. POSTs from other websites are refused
+  (Origin check).
 - Claude runs with `--tools ""`, no MCP servers, no settings, no slash commands; the conversation is sent as a
   labelled transcript on stdin.
 - Gemini (Antigravity) runs sandboxed with every tool denied except web search; the prompt goes on stdin.
