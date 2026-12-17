@@ -194,3 +194,40 @@ def test_auto_passes_spoken_flag(client, monkeypatch):
     monkeypatch.setattr(main, "pick_model", lambda messages, spoken=False: seen.append(spoken) or "claude-sonnet")
     client.post("/api/chat", json={"spoken": True, "messages": [{"role": "user", "content": "hi"}]})
     assert seen == [True]
+
+
+# ---------- use from other devices through Tailscale Serve ----------
+TS = "jetson.example-tailnet.ts.net"
+
+
+@pytest.fixture
+def tailnet(monkeypatch):
+    monkeypatch.setattr(main, "TAILNET_HOST", TS)
+    monkeypatch.setattr(main, "TAILNET_USERS", {"owner@example.com"})
+
+
+def test_tailnet_owner_can_use_jarvis(client, tailnet):
+    h = {"host": TS, "origin": f"https://{TS}", "tailscale-user-login": "owner@example.com"}
+    assert client.get("/", headers=h).status_code == 200
+    r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]}, headers=h)
+    assert r.status_code == 200
+
+
+def test_tailnet_other_people_are_refused(client, tailnet):
+    for login in ("someone-else@example.com", None):
+        h = {"host": TS}
+        if login:
+            h["tailscale-user-login"] = login
+        assert client.get("/", headers=h).status_code == 403
+        assert client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]},
+                           headers=h).status_code == 403
+
+
+def test_tailnet_name_not_accepted_when_tailscale_is_off(client, monkeypatch):
+    monkeypatch.setattr(main, "TAILNET_HOST", None)
+    r = client.get("/", headers={"host": TS, "tailscale-user-login": "owner@example.com"})
+    assert r.status_code == 400
+
+
+def test_localhost_still_needs_no_login(client, tailnet):
+    assert client.get("/").status_code == 200

@@ -7,10 +7,10 @@ from typing import Literal
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, field_validator
 
 from jarvis.stt import transcribe
+from jarvis.tailnet import detect as detect_tailnet
 from jarvis.tts import synthesize
 from jarvis.llm import (DEFAULT_MODEL, MODELS, NAME, BrainError, BrainOffline, get_model, is_available,
                         pick_model, stream_chat)
@@ -20,17 +20,27 @@ MAX_AUDIO_BYTES = 10 * 1024 * 1024  # ~10 min of mic audio
 MAX_TTS_CHARS = 1000                # the page sends one sentence at a time
 
 app = FastAPI(title="JARVIS")
-# Only answer requests addressed to this machine (blocks DNS-rebinding from web pages)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 app.mount("/static", StaticFiles(directory=WEB), name="static")
-ALLOWED_ORIGINS = {"http://localhost:8000", "http://127.0.0.1:8000"}
+LOCAL_HOSTS = {"localhost", "127.0.0.1"}
+LOCAL_ORIGINS = {"http://localhost:8000", "http://127.0.0.1:8000"}
+# From other devices: https://<this Jetson>.<tailnet>.ts.net via Tailscale Serve, for the Jetson's owner only
+TAILNET_HOST, TAILNET_USERS = detect_tailnet()
 
 
 @app.middleware("http")
-async def same_origin_only(request, call_next):
+async def guard(request, call_next):
+    # Only answer requests addressed to this machine (blocks DNS rebinding from web pages)
+    host = (request.headers.get("host") or "").rsplit(":", 1)[0].lower()
+    via_tailnet = TAILNET_HOST is not None and host == TAILNET_HOST
+    if host not in LOCAL_HOSTS and not via_tailnet:
+        return PlainTextResponse("Invalid host header", status_code=400)
+    # Through Tailscale: only the Jetson owner's Tailscale account (header added by Tailscale Serve)
+    if via_tailnet and request.headers.get("tailscale-user-login") not in TAILNET_USERS:
+        return PlainTextResponse("Forbidden: this JARVIS belongs to someone else", status_code=403)
     # Browsers send Origin on cross-site POSTs: refuse any that don't come from JARVIS's own page
+    allowed = LOCAL_ORIGINS | ({f"https://{TAILNET_HOST}"} if TAILNET_HOST else set())
     origin = request.headers.get("origin")
-    if request.method == "POST" and origin and origin not in ALLOWED_ORIGINS:
+    if request.method == "POST" and origin and origin not in allowed:
         return PlainTextResponse("Forbidden", status_code=403)
     response = await call_next(request)
     if request.method == "GET":
