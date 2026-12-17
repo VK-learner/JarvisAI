@@ -3,6 +3,7 @@ uvicorn[standard]
 httpx
 python-multipart
 faster-whisper
+av<17  # av 19 removed metadata_errors used by faster-whisper 1.2.1
 piper-tts
 pytest
 pytest-asyncio
