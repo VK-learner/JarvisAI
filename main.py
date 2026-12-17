@@ -16,6 +16,16 @@ app = FastAPI(title="JARVIS")
 # Only answer requests addressed to this machine (blocks DNS-rebinding from web pages)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 app.mount("/static", StaticFiles(directory=WEB), name="static")
+ALLOWED_ORIGINS = {"http://localhost:8000", "http://127.0.0.1:8000"}
+
+
+@app.middleware("http")
+async def same_origin_only(request, call_next):
+    # Browsers send Origin on cross-site POSTs: refuse any that don't come from JARVIS's own page
+    origin = request.headers.get("origin")
+    if request.method == "POST" and origin and origin not in ALLOWED_ORIGINS:
+        return PlainTextResponse("Forbidden", status_code=403)
+    return await call_next(request)
 
 
 class Message(BaseModel):

@@ -1,9 +1,9 @@
 """Asks Claude or Gemini, through their CLIs you are logged into, and streams JARVIS's reply.
 
 No API keys: each CLI uses its own saved login (Claude Code: your Claude plan; Antigravity CLI `agy`:
-your Google AI Pro plan). Both run chat-only: Claude gets no tools or MCP servers; Antigravity runs
-headless, where every command / file edit needs approval that nobody can give, so it is auto-denied
-(it may still search the web). JARVIS cannot run commands or change files.
+your Google AI Pro plan). Both run chat-only: Claude gets no tools or MCP servers; Antigravity gets
+deny rules for every tool (files, URLs, commands, MCP) and runs headless and sandboxed; only its Google
+web search stays. Prompts go on stdin, never on the command line. JARVIS cannot run commands or read files.
 """
 import asyncio
 import json
@@ -18,7 +18,10 @@ LOCAL_BIN = Path.home() / ".local/bin"
 CLAUDE_BIN = os.environ.get("JARVIS_CLAUDE") or shutil.which("claude") or str(LOCAL_BIN / "claude")
 AGY_BIN = os.environ.get("JARVIS_AGY") or shutil.which("agy") or str(LOCAL_BIN / "agy")
 STATE_DIR = Path.home() / ".cache" / "jarvis"   # Antigravity's work folder (holds only JARVIS's instructions)
-AGY_MAX_PROMPT_BYTES = 120_000                 # agy takes the prompt as one argument; Linux caps one at 128 KiB
+# Deny rules win over every other permission setting; "*" covers the whole action namespace.
+AGY_SETTINGS = json.dumps({"permissions": {"deny": [
+    "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)", "command(*)", "mcp(*)",
+]}})
 AGY_RULES = (
     "[JARVIS chat: answer in text only. Do not run commands, edit files or use the browser; you may search "
     "the web for recent facts. If asked to do something on the user's machine, explain how they can do it "
@@ -95,29 +98,21 @@ def claude_command(name: str) -> list[str]:
     ]
 
 
-def agy_command(name: str, prompt: str) -> list[str]:
+def agy_command(name: str) -> list[str]:
     return [
         AGY_BIN,
+        "--input-format", "stream-json",   # the prompt comes on stdin (not visible to other users in `ps`)
         "--output-format", "stream-json",
-        "--sandbox",                   # terminal restrictions on top of the headless auto-deny
-        "--model", name,
-        f"--print={prompt}",           # never --dangerously-skip-permissions: tools stay blocked
+        "--sandbox",                       # terminal restrictions
+        "--settings", AGY_SETTINGS,        # deny every tool for this session (never saved)
+        "--model", name,                   # and never --dangerously-skip-permissions
     ]
 
 
-def agy_prompt(messages: list[dict]) -> str:
-    """JARVIS rules + transcript, trimmed (oldest messages first) to fit one command-line argument."""
-    msgs = messages[-MAX_HISTORY:]
-    while True:
-        prompt = f"{AGY_RULES}\n\n{build_prompt(msgs)}"
-        if len(prompt.encode()) <= AGY_MAX_PROMPT_BYTES:
-            return prompt
-        if len(msgs) > 1:
-            msgs = msgs[1:]
-            continue
-        room = AGY_MAX_PROMPT_BYTES - len(f"{AGY_RULES}\n\nUser: ".encode()) - 64
-        text = msgs[0]["content"].encode()[:room].decode(errors="ignore")
-        return f"{AGY_RULES}\n\nUser: {text}\n[message cut: too long]"
+def agy_stdin(messages: list[dict]) -> str:
+    """One stream-json "user" event: JARVIS rules + recent transcript."""
+    content = f"{AGY_RULES}\n\n{build_prompt(messages)}"
+    return json.dumps({"event": "user", "message": {"content": content}}) + "\n"
 
 
 def agy_workspace() -> Path:
@@ -182,7 +177,7 @@ async def stream_chat(messages: list[dict], model_id: str | None = None, cmd: li
     if model.provider == "claude":
         cmd, cwd, parse, stdin_text = cmd or claude_command(model.name), tempfile.gettempdir(), _parse_claude, build_prompt(messages)
     else:
-        cmd, cwd, parse, stdin_text = cmd or agy_command(model.name, agy_prompt(messages)), agy_workspace(), _parse_agy, ""
+        cmd, cwd, parse, stdin_text = cmd or agy_command(model.name), agy_workspace(), _parse_agy, agy_stdin(messages)
 
     try:
         proc = await asyncio.create_subprocess_exec(

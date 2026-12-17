@@ -120,3 +120,15 @@ def test_chat_passes_chosen_model(client):
 def test_chat_rejects_unknown_model(client):
     r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}], "model": "gpt-9"})
     assert r.status_code == 422
+
+
+def test_rejects_cross_site_post(client):
+    r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]},
+                    headers={"origin": "https://evil.example"})
+    assert r.status_code == 403
+
+
+def test_allows_same_origin_post(client):
+    r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]},
+                    headers={"origin": "http://localhost:8000"})
+    assert r.status_code == 200

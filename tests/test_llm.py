@@ -91,25 +91,26 @@ def test_model_list_has_claude_and_gemini_and_a_valid_default():
     assert llm.MODELS[llm.DEFAULT_MODEL].provider == "claude"
 
 
-def test_agy_command_never_auto_approves_tools():
-    cmd = llm.agy_command("gemini-4-hydrogen-medium", "User: hi")
+def test_agy_command_never_auto_approves_and_denies_every_tool():
+    cmd = llm.agy_command("gemini-4-hydrogen-medium")
     assert "--dangerously-skip-permissions" not in cmd
     assert "--sandbox" in cmd
     assert cmd[cmd.index("--output-format") + 1] == "stream-json"
+    assert cmd[cmd.index("--input-format") + 1] == "stream-json"   # prompt goes on stdin, never in argv
     assert cmd[cmd.index("--model") + 1] == "gemini-4-hydrogen-medium"
-    assert cmd[-1].startswith("--print=") and cmd[-1].endswith("User: hi")
+    assert not any(a.startswith("--print") or a == "-p" for a in cmd)
+    deny = json.loads(cmd[cmd.index("--settings") + 1])["permissions"]["deny"]
+    for rule in ["read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)", "command(*)", "mcp(*)"]:
+        assert rule in deny
 
 
-def test_agy_prompt_tells_it_to_answer_in_text_and_fits_one_argument():
-    p = llm.agy_prompt([{"role": "user", "content": "hi"}])
-    assert "text only" in p and p.rstrip().endswith("User: hi")
-    big = [{"role": "user", "content": "x" * 60_000}, {"role": "assistant", "content": "y" * 60_000},
-           {"role": "user", "content": "latest question"}]
-    p = llm.agy_prompt(big)
-    assert len(p.encode()) <= llm.AGY_MAX_PROMPT_BYTES
-    assert p.rstrip().endswith("latest question")
-    huge = [{"role": "user", "content": "z" * 300_000}]
-    assert len(llm.agy_prompt(huge).encode()) <= llm.AGY_MAX_PROMPT_BYTES
+def test_agy_stdin_is_one_user_event_with_rules_and_transcript():
+    line = llm.agy_stdin([{"role": "user", "content": "hi"}])
+    assert line.endswith("\n") and line.count("\n") == 1
+    msg = json.loads(line)
+    assert msg["event"] == "user"
+    content = msg["message"]["content"]
+    assert "text only" in content and content.rstrip().endswith("User: hi")
 
 
 def test_agy_workspace_holds_jarvis_instructions(tmp_path, monkeypatch):
