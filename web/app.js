@@ -9,6 +9,7 @@ const statusEl = document.getElementById("status");
 
 const history = [];          // {role, content}
 let busy = false;
+let controller = null;     // aborts the current reply
 let speakOn = true;
 
 const STATUS = { idle: "Ready", listening: "Listening…", thinking: "Thinking…", speaking: "Speaking" };
@@ -28,6 +29,12 @@ function addMsg(kind, text = "") {
 let audioCtx, analyser;
 const speechQueue = [];      // Promise<ArrayBuffer> in order
 let playing = false;
+let currentSrc = null;
+
+function stopSpeech() {
+  speechQueue.length = 0;
+  if (currentSrc) { try { currentSrc.stop(); } catch (e) {} }
+}
 
 function ensureAudio() {
   if (!audioCtx) {
@@ -47,7 +54,7 @@ function meter() {
     let sum = 0;
     for (const v of buf) sum += ((v - 128) / 128) ** 2;
     const rms = Math.sqrt(sum / buf.length);
-    if (playing || recording) Ring.setLevel(rms * 4);
+    if (playing && !recording) Ring.setLevel(rms * 4);
     requestAnimationFrame(tick);
   })();
 }
@@ -80,9 +87,12 @@ async function playQueue() {
         src.buffer = buf;
         src.connect(analyser);
         src.onended = done;
+        currentSrc = src;
         src.start();
       });
     } catch (e) { /* skip unplayable chunk */ }
+    currentSrc = null;
+    if (busy && !speechQueue.length) setState("thinking");
   }
   playing = false;
   if (!busy && !recording) setState("idle");
@@ -94,7 +104,8 @@ async function send(text) {
   if (!text || busy) return;
   ensureAudio();
   busy = true;
-  sendBtn.disabled = true;
+  controller = new AbortController();
+  sendBtn.textContent = "Stop";
   addMsg("user", text);
   history.push({ role: "user", content: text });
   setState("thinking");
@@ -107,6 +118,7 @@ async function send(text) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ messages: history }),
+      signal: controller.signal,
     });
     if (!res.ok) throw new Error(await res.text());
     const reader = res.body.getReader();
@@ -129,18 +141,26 @@ async function send(text) {
     speak(pending);
     history.push({ role: "assistant", content: reply });
   } catch (e) {
-    bubble.remove();
-    history.pop();
-    addMsg("error", e.message || "Couldn't reach JARVIS. Is main.py running?");
+    if (e.name === "AbortError") {
+      if (reply) history.push({ role: "assistant", content: reply });
+      else { bubble.remove(); history.pop(); }
+    } else {
+      bubble.remove();
+      history.pop();
+      addMsg("error", e instanceof TypeError ? "Couldn't reach JARVIS. Is main.py running?" : e.message);
+    }
   } finally {
     busy = false;
-    sendBtn.disabled = false;
+    controller = null;
+    sendBtn.textContent = "Send";
     if (!playing) setState("idle");
   }
 }
 
 form.addEventListener("submit", (e) => {
   e.preventDefault();
+  if (busy) { controller && controller.abort(); stopSpeech(); return; }   // Send button acts as Stop
+  if (recording) return;  // finish talking first; typed text stays in the box
   const text = input.value;
   input.value = "";
   autoGrow();
@@ -162,17 +182,21 @@ voiceBtn.addEventListener("click", () => {
 });
 
 // ---------- speech input ----------
-let recorder, recording = false, micStream, micSource;
+let recorder, recording = false, micStream, micSource, micStarting = false;
 
 micBtn.addEventListener("click", async () => {
-  if (busy) return;
+  if (busy || micStarting) return;
   ensureAudio();
   if (recording) { recorder.stop(); return; }
+  stopSpeech();           // don't let JARVIS hear itself
+  micStarting = true;
   try {
     micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (e) {
     addMsg("error", "Microphone blocked. Allow mic access in the browser, or type your message.");
     return;
+  } finally {
+    micStarting = false;
   }
   const chunks = [];
   recorder = new MediaRecorder(micStream);
@@ -183,10 +207,11 @@ micBtn.addEventListener("click", async () => {
     micSource && micSource.disconnect();
     micStream.getTracks().forEach((t) => t.stop());
     setState("thinking");
-    const form = new FormData();
-    form.append("audio", new Blob(chunks, { type: recorder.mimeType }), "speech.webm");
+    const upload = new FormData();
+    upload.append("audio", new Blob(chunks, { type: recorder.mimeType }), "speech.webm");
     try {
-      const r = await fetch("/api/stt", { method: "POST", body: form });
+      const r = await fetch("/api/stt", { method: "POST", body: upload });
+      if (!r.ok) throw new Error(await r.text());
       const { text } = await r.json();
       if (text) send(text);
       else { addMsg("error", "I didn't catch that. Try again a little closer to the mic."); setState("idle"); }
@@ -200,14 +225,14 @@ micBtn.addEventListener("click", async () => {
   const tap = audioCtx.createAnalyser();
   micSource.connect(tap);
   const buf = new Uint8Array(tap.fftSize);
-  (function micMeter() {
+  function micMeter() {
     if (!recording) return;
     tap.getByteTimeDomainData(buf);
     let sum = 0;
     for (const v of buf) sum += ((v - 128) / 128) ** 2;
     Ring.setLevel(Math.sqrt(sum / buf.length) * 5);
     requestAnimationFrame(micMeter);
-  })();
+  }
   recorder.start();
   recording = true;
   micBtn.classList.add("recording");

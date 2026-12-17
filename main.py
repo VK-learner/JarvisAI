@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel
 
-from jarvis.llm import BrainOffline, stream_chat
+from jarvis.llm import BrainOffline, OllamaError, stream_chat
 from jarvis.stt import transcribe
 from jarvis.tts import synthesize
 
@@ -49,14 +49,16 @@ async def chat(req: ChatRequest):
         first = await anext(tokens, "")  # surface BrainOffline before the response starts
     except BrainOffline:
         return PlainTextResponse(OFFLINE_MSG, status_code=503)
+    except OllamaError as e:
+        return PlainTextResponse(f"Brain error: {e}. If the model is missing, run `ollama pull qwen3:4b`.", status_code=502)
 
     async def body():
         yield first
         try:
             async for t in tokens:
                 yield t
-        except BrainOffline:
-            yield "\n[" + OFFLINE_MSG + "]"
+        except (BrainOffline, OllamaError) as e:
+            yield f"\n[Reply cut off: {e}]"
 
     return StreamingResponse(body(), media_type="text/plain; charset=utf-8")
 

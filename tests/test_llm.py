@@ -47,3 +47,28 @@ async def test_stream_chat_offline_raises_brain_offline():
 
     with pytest.raises(llm.BrainOffline):
         await collect(llm.stream_chat([{"role": "user", "content": "hi"}], transport=httpx.MockTransport(handler)))
+
+
+async def test_model_missing_raises_ollama_error_with_reason():
+    transport = httpx.MockTransport(lambda req: httpx.Response(404, json={"error": "model 'qwen3:4b' not found"}))
+    with pytest.raises(llm.OllamaError, match="not found"):
+        await collect(llm.stream_chat([{"role": "user", "content": "hi"}], transport=transport))
+
+
+async def test_error_line_mid_stream_raises():
+    body = ndjson({"message": {"content": "Hel"}, "done": False}, {"error": "out of memory"})
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, text=body))
+    with pytest.raises(llm.OllamaError, match="out of memory"):
+        await collect(llm.stream_chat([{"role": "user", "content": "hi"}], transport=transport))
+
+
+async def test_read_timeout_raises_brain_offline():
+    def handler(req):
+        raise httpx.ReadTimeout("slow")
+
+    with pytest.raises(llm.BrainOffline):
+        await collect(llm.stream_chat([{"role": "user", "content": "hi"}], transport=httpx.MockTransport(handler)))
+
+
+def test_client_timeout_is_finite():
+    assert llm.TIMEOUT.read is not None and llm.TIMEOUT.read <= 300

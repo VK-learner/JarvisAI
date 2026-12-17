@@ -13,8 +13,15 @@ SYSTEM_PROMPT = (
 )
 
 
+TIMEOUT = httpx.Timeout(connect=5, read=180, write=30, pool=5)  # first token can be slow while the model loads
+
+
 class BrainOffline(Exception):
-    """Ollama is not reachable."""
+    """Ollama is not reachable (or stopped answering)."""
+
+
+class OllamaError(Exception):
+    """Ollama is running but returned an error (e.g. model not pulled, out of memory)."""
 
 
 async def stream_chat(
@@ -28,14 +35,21 @@ async def stream_chat(
         "keep_alive": "5m",
     }
     try:
-        async with httpx.AsyncClient(base_url=OLLAMA_URL, transport=transport, timeout=None) as client:
+        async with httpx.AsyncClient(base_url=OLLAMA_URL, transport=transport, timeout=TIMEOUT) as client:
             async with client.stream("POST", "/api/chat", json=payload) as resp:
                 if resp.status_code != 200:
-                    raise BrainOffline(f"Ollama error {resp.status_code}: {(await resp.aread()).decode()[:200]}")
+                    raw = (await resp.aread()).decode(errors="replace")
+                    try:
+                        reason = json.loads(raw).get("error", raw)
+                    except ValueError:
+                        reason = raw
+                    raise OllamaError(reason[:300] or f"HTTP {resp.status_code}")
                 async for line in resp.aiter_lines():
                     if not line.strip():
                         continue
                     chunk = json.loads(line)
+                    if chunk.get("error"):
+                        raise OllamaError(str(chunk["error"])[:300])
                     token = chunk.get("message", {}).get("content", "")
                     if token:
                         yield token

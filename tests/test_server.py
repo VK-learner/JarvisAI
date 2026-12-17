@@ -69,3 +69,17 @@ def test_rejects_system_role_injection(client):
 def test_stt_rejects_huge_upload(client):
     r = client.post("/api/stt", files={"audio": ("a.webm", b"x" * (main.MAX_AUDIO_BYTES + 1), "audio/webm")})
     assert r.status_code == 413
+
+
+def test_chat_ollama_error_shows_reason(client, monkeypatch):
+    from jarvis.llm import OllamaError
+
+    async def broken(messages, model=None):
+        raise OllamaError("model 'qwen3:4b' not found")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(main, "stream_chat", broken)
+    r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 502
+    assert "not found" in r.text
+    assert "ollama pull" in r.text
