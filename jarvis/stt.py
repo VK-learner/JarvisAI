@@ -1,6 +1,6 @@
 """Speech to text, offline.
 
-Fast path: whisper.cpp on the Jetson's GPU (`jarvis-whisper` user service, 127.0.0.1:8178), small.en.
+Fast path: whisper.cpp on the Jetson's GPU (`jarvis-whisper` user service, private Unix socket), small.en.
 Fallback: faster-whisper small.en on the CPU (~5 s instead of ~1 s) if that service isn't running.
 
 small.en plus a list of technical words: on a real recording from the headset mic, base.en heard
@@ -15,7 +15,8 @@ import httpx
 import numpy as np
 from faster_whisper.audio import decode_audio
 
-GPU_URL = os.environ.get("JARVIS_WHISPER_URL", "http://127.0.0.1:8178/inference")
+GPU_SOCKET = os.environ.get("JARVIS_WHISPER_SOCKET") or os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "jarvis-whisper", "whisper.sock")
 MODEL_SIZE = os.environ.get("JARVIS_WHISPER", "small.en")
 RATE = 16000
 # Words Whisper should expect (it otherwise hears "IP" as "eyes", "Ubuntu" as "oven"...)
@@ -40,9 +41,10 @@ def _wav(samples: np.ndarray) -> bytes:
 
 
 def _gpu(samples: np.ndarray) -> str:
-    r = httpx.post(GPU_URL, files={"file": ("speech.wav", _wav(samples), "audio/wav")},
-                   data={"response_format": "json", "temperature": "0.0", "prompt": HINT}, timeout=30)
-    r.raise_for_status()
+    with httpx.Client(transport=httpx.HTTPTransport(uds=GPU_SOCKET), timeout=30) as c:
+        r = c.post("http://localhost/inference", files={"file": ("speech.wav", _wav(samples), "audio/wav")},
+                   data={"response_format": "json", "temperature": "0.0", "prompt": HINT})
+        r.raise_for_status()
     return r.json().get("text", "")
 
 

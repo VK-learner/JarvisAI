@@ -37,22 +37,24 @@ def test_transcribe_silence_is_empty():
 
 
 def test_falls_back_to_cpu_when_gpu_service_is_down(monkeypatch):
-    monkeypatch.setattr(stt, "GPU_URL", "http://127.0.0.1:9/inference")   # nothing listens there
+    monkeypatch.setattr(stt, "GPU_SOCKET", "/nonexistent/whisper.sock")   # service down
     assert "network" in stt.transcribe(tts.synthesize("Open the network settings.")).lower()
 
 
 def test_tts_falls_back_to_cpu_when_gpu_voice_is_down(monkeypatch):
-    monkeypatch.setattr(tts, "GPU_URL", "http://127.0.0.1:9/tts")   # nothing listens there
+    monkeypatch.setattr(tts, "GPU_SOCKET", "/nonexistent/voice.sock")   # service down
     data = tts.synthesize("Hey VK.")
     with wave.open(io.BytesIO(data)) as w:
         assert w.getnframes() > w.getframerate() * 0.3
 
 
 def test_tts_uses_gpu_voice_when_up(monkeypatch):
-    class Reply:
-        content = b"RIFF-from-gpu"
-        def raise_for_status(self): pass
-    calls = []
-    monkeypatch.setattr(tts.httpx, "post", lambda url, **kw: calls.append((url, kw["json"])) or Reply())
+    monkeypatch.setattr(tts, "_gpu", lambda text: b"RIFF-from-gpu")
     assert tts.synthesize("Hey VK.") == b"RIFF-from-gpu"
-    assert calls == [(tts.GPU_URL, {"text": "Hey VK."})]
+
+
+def test_gpu_services_use_private_sockets_not_tcp_ports():
+    import os
+    for path in (stt.GPU_SOCKET, tts.GPU_SOCKET):
+        assert path.endswith(".sock")
+        assert path.startswith(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))

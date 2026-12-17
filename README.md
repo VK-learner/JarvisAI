@@ -52,7 +52,7 @@ and speech recognition. Most of the wait is the AI starting its answer.
    jarvis/llm.py           jarvis/stt.py                jarvis/tts.py
    claude / agy CLIs      jarvis-whisper.service       jarvis-voice.service
    (chat only, no tools)  whisper.cpp small.en, GPU    Kokoro "George", PyTorch GPU
-                          127.0.0.1:8178               127.0.0.1:8179
+                          (private Unix socket)        (private Unix socket)
                           (falls back to CPU)          (falls back to CPU)
 ```
 
@@ -76,6 +76,8 @@ and speech recognition. Most of the wait is the AI starting its answer.
 - Claude runs with `--tools ""`, no MCP servers, no settings, no slash commands; the conversation is sent as a
   labelled transcript on stdin.
 - Gemini (Antigravity) runs sandboxed with every tool denied except web search; the prompt goes on stdin.
+- The GPU speech and voice services listen on Unix sockets in `$XDG_RUNTIME_DIR` (mode 0700), not on network
+  ports: web pages can't reach them and other accounts can't connect.
 - The widget allows the microphone only for JARVIS's own page. Recordings are not saved.
 
 ## Setting it up (on a fresh Jetson)

@@ -1,10 +1,13 @@
 [Unit]
-Description=JARVIS speech recognition on the GPU (whisper.cpp, 127.0.0.1:8178)
+Description=JARVIS speech recognition on the GPU (whisper.cpp, private socket)
 Before=jarvis.service
 
 [Service]
 # Built by scripts/build_whisper_gpu.sh
-ExecStart=%h/src/whisper.cpp/build/bin/whisper-server --host 127.0.0.1 --port 8178 -m %h/src/whisper.cpp/models/ggml-small.en.bin -l en -t 4 --no-timestamps -bs 1 -bo 1
+# A Unix socket in a private folder (not a TCP port): browsers and other accounts can't reach it.
+RuntimeDirectory=jarvis-whisper
+RuntimeDirectoryMode=0700
+ExecStart=%h/src/whisper.cpp/build/bin/whisper-server --host %t/jarvis-whisper/whisper.sock -m %h/src/whisper.cpp/models/ggml-small.en.bin -l en -t 4 --no-timestamps -bs 1 -bo 1
 Restart=on-failure
 RestartSec=3
 

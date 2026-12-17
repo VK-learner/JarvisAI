@@ -1,9 +1,12 @@
 [Unit]
-Description=JARVIS voice on the GPU (Kokoro George, 127.0.0.1:8179)
+Description=JARVIS voice on the GPU (Kokoro George, private socket)
 Before=jarvis.service
 
 [Service]
 # Environment made by scripts/setup_voice_gpu.sh
+# Listens on %t/jarvis-voice/voice.sock (private folder, not a TCP port)
+RuntimeDirectory=jarvis-voice
+RuntimeDirectoryMode=0700
 ExecStart=%h/src/jarvis-voice-gpu/bin/python %h/VK/JARVIS/jarvis/voice_gpu.py
 Environment=HF_HUB_OFFLINE=1
 Restart=on-failure
