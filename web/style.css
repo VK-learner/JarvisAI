@@ -150,7 +150,7 @@ textarea {
 }
 textarea::placeholder { color: var(--muted); }
 
-.send {
+.icon-btn, .send {
   border: 1px solid var(--line);
   background: var(--deep);
   color: var(--muted);
@@ -162,6 +162,9 @@ textarea::placeholder { color: var(--muted); }
   cursor: pointer;
   flex: none;
 }
+
+.icon-btn.on { color: var(--ice); border-color: var(--core); }
+#mic.recording { background: var(--core); color: var(--night); border-color: var(--ice); }
 
 .send {
   width: auto;
@@ -190,5 +193,8 @@ textarea::placeholder { color: var(--muted); }
   .log { padding: .5rem .8rem 1rem; }
   .composer { padding: .5rem .6rem .7rem; }
   .msg.user { max-width: 85%; }
-  .model { max-width: 7.5rem; font-size: .78rem; padding: 0 1.3rem 0 .4rem; background-position: right .4rem center; }
+  .composer { flex-wrap: wrap; }
+  .composer textarea { flex-basis: 100%; }          /* message on its own row, controls below */
+  .composer .model { margin-right: auto; }
+  .model { max-width: 9rem; font-size: .78rem; padding: 0 1.3rem 0 .4rem; background-position: right .4rem center; }
 }

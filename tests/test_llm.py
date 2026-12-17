@@ -160,3 +160,8 @@ def test_system_prompt_covers_the_technical_topics():
     p = llm.SYSTEM_PROMPT.lower()
     for topic in ["programming", "networking", "cybersecurity", "ethical hacking", "linux", "ubuntu", "markdown"]:
         assert topic in p
+
+
+def test_system_prompt_greets_vk_without_self_introduction():
+    assert "Hey VK" in llm.SYSTEM_PROMPT
+    assert "do not introduce yourself" in llm.SYSTEM_PROMPT

@@ -1,16 +1,22 @@
-"""JARVIS: a technical chatbot powered by Claude or Gemini. Run: python main.py, then open http://localhost:8000"""
+"""JARVIS: a technical chatbot powered by Claude or Gemini, with offline voice (Kokoro + Whisper). Run: python main.py, then open http://localhost:8000"""
 from pathlib import Path
+
+import av
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, field_validator
 
+from jarvis.stt import transcribe
+from jarvis.tts import synthesize
 from jarvis.llm import DEFAULT_MODEL, MODELS, NAME, BrainError, BrainOffline, get_model, is_available, stream_chat
 
 WEB = Path(__file__).resolve().parent / "web"
+MAX_AUDIO_BYTES = 10 * 1024 * 1024  # ~10 min of mic audio
+MAX_TTS_CHARS = 1000                # the page sends one sentence at a time
 
 app = FastAPI(title="JARVIS")
 # Only answer requests addressed to this machine (blocks DNS-rebinding from web pages)
@@ -34,6 +40,10 @@ async def same_origin_only(request, call_next):
 class Message(BaseModel):
     role: Literal["user", "assistant"]
     content: str
+
+
+class TTSRequest(BaseModel):
+    text: str
 
 
 class ChatRequest(BaseModel):
@@ -90,7 +100,35 @@ async def chat(req: ChatRequest, request: Request):
     return StreamingResponse(body(), media_type="text/plain; charset=utf-8")
 
 
+@app.post("/api/stt")
+def stt(audio: UploadFile = File(...)):
+    data = audio.file.read(MAX_AUDIO_BYTES + 1)
+    if len(data) > MAX_AUDIO_BYTES:
+        raise HTTPException(413, "Recording too long")
+    try:
+        return {"text": transcribe(data)}
+    except av.error.FFmpegError:
+        raise HTTPException(400, "Couldn't read the recording. Please try again.")
+
+
+@app.post("/api/tts")
+def tts(req: TTSRequest):
+    if not req.text.strip():
+        raise HTTPException(400, "Empty text")
+    if len(req.text) > MAX_TTS_CHARS:
+        raise HTTPException(413, "Text too long")
+    return Response(synthesize(req.text), media_type="audio/wav")
+
+
 if __name__ == "__main__":
+    import threading
+
     import uvicorn
+
+    from jarvis.stt import _model as load_whisper
+    from jarvis.tts import _kokoro as load_kokoro
+
+    # Load the ears and voice now, so the first mic use / spoken reply isn't slow
+    threading.Thread(target=lambda: (load_kokoro(), load_whisper()), daemon=True).start()
 
     uvicorn.run(app, host="127.0.0.1", port=8000)

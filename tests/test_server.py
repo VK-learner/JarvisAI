@@ -26,10 +26,10 @@ def test_index_served(client):
     assert "JARVIS" in r.text
 
 
-def test_page_has_no_voice_controls(client):
+def test_page_has_mic_and_speaker_controls(client):
     r = client.get("/")
-    assert 'id="mic"' not in r.text
-    assert 'id="voice"' not in r.text
+    assert 'id="mic"' in r.text
+    assert 'id="voice"' in r.text
 
 
 def test_chat_streams_tokens(client):
@@ -65,9 +65,7 @@ def test_chat_brain_error_shows_reason(client, monkeypatch):
     assert "Not logged in" in r.text
 
 
-def test_voice_endpoints_are_gone(client):
-    assert client.post("/api/tts", json={"text": "x"}).status_code == 404
-    assert client.post("/api/stt").status_code == 404
+def test_warmup_endpoint_is_gone(client):
     assert client.post("/api/warmup").status_code == 404
 
 
@@ -137,3 +135,46 @@ def test_allows_same_origin_post(client):
 def test_page_and_static_files_are_revalidated(client):
     assert client.get("/").headers["cache-control"] == "no-cache"
     assert client.get("/static/app.js").headers["cache-control"] == "no-cache"
+
+
+def test_tts_returns_wav(client, monkeypatch):
+    monkeypatch.setattr(main, "synthesize", lambda text: b"RIFF....WAVE")
+    r = client.post("/api/tts", json={"text": "Hey VK."})
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "audio/wav"
+
+
+def test_tts_rejects_empty_and_huge_text(client, monkeypatch):
+    monkeypatch.setattr(main, "synthesize", lambda text: b"RIFF....WAVE")
+    assert client.post("/api/tts", json={"text": "  "}).status_code == 400
+    assert client.post("/api/tts", json={"text": "x" * (main.MAX_TTS_CHARS + 1)}).status_code == 413
+
+
+def test_stt_returns_text(client, monkeypatch):
+    monkeypatch.setattr(main, "transcribe", lambda audio: "hello jarvis")
+    r = client.post("/api/stt", files={"audio": ("a.webm", b"xxxx", "audio/webm")})
+    assert r.json() == {"text": "hello jarvis"}
+
+
+def test_stt_rejects_huge_upload(client, monkeypatch):
+    monkeypatch.setattr(main, "transcribe", lambda audio: "x")
+    r = client.post("/api/stt", files={"audio": ("a.webm", b"x" * (main.MAX_AUDIO_BYTES + 1), "audio/webm")})
+    assert r.status_code == 413
+
+
+def test_voice_endpoints_refuse_cross_site(client, monkeypatch):
+    monkeypatch.setattr(main, "synthesize", lambda text: b"RIFF....WAVE")
+    r = client.post("/api/tts", json={"text": "hi"}, headers={"origin": "https://evil.example"})
+    assert r.status_code == 403
+
+
+def test_stt_unreadable_audio_gives_clear_400(client, monkeypatch):
+    import av
+
+    def broken(audio):
+        raise av.error.InvalidDataError(1094995529, "Invalid data found when processing input")
+
+    monkeypatch.setattr(main, "transcribe", broken)
+    r = client.post("/api/stt", files={"audio": ("a", b"garbage", "audio/mp4")})
+    assert r.status_code == 400
+    assert "recording" in r.text.lower()

@@ -1,5 +1,9 @@
 fastapi
 uvicorn[standard]
 httpx  # used by FastAPI's TestClient in the tests
+python-multipart  # mic recordings are uploaded as form data
+faster-whisper  # speech to text (offline)
+av<17  # av 19 removed metadata_errors used by faster-whisper 1.2.1
+kokoro-onnx  # text to speech (offline); model files in models/kokoro (scripts/get_models.sh)
 pytest
 pytest-asyncio

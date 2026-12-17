@@ -252,7 +252,11 @@ class Widget:
 
         self.web = WebKit2.WebView()
         self.web.get_style_context().add_class("web")
-        self.web.get_settings().set_javascript_can_access_clipboard(True)  # Copy buttons on code blocks
+        settings = self.web.get_settings()
+        settings.set_javascript_can_access_clipboard(True)       # Copy buttons on code blocks
+        settings.set_enable_media_stream(True)                   # mic for the talk button
+        settings.set_media_playback_requires_user_gesture(False) # spoken replies
+        self.web.connect("permission-request", self._permission)
         self.web.connect("load-failed", self._load_failed)
         self.web.load_uri(URL)
 
@@ -268,6 +272,17 @@ class Widget:
             self.toggle_fit()
         elif ev.button == 1 and not self.maximized:
             self.box_win.begin_move_drag(ev.button, int(ev.x_root), int(ev.y_root), ev.time)
+        return True
+
+    def _permission(self, web, request):
+        """Allow the microphone for JARVIS's own page only; refuse everything else."""
+        uri = web.get_uri() or ""
+        own_page = uri.startswith(URL + "/") or uri == URL
+        if isinstance(request, WebKit2.UserMediaPermissionRequest) and own_page \
+                and request.props.is_for_audio_device and not request.props.is_for_video_device:
+            request.allow()
+        else:
+            request.deny()
         return True
 
     def _load_failed(self, web, event, uri, error):
