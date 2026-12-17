@@ -2,18 +2,16 @@ import pytest
 from fastapi.testclient import TestClient
 
 import main
-from jarvis.llm import BrainOffline
+from jarvis.llm import BrainError, BrainOffline
 
 
 @pytest.fixture
 def client(monkeypatch):
-    async def fake_stream(messages, model=None):
+    async def fake_stream(messages):
         for t in ["Good ", "evening."]:
             yield t
 
     monkeypatch.setattr(main, "stream_chat", fake_stream)
-    monkeypatch.setattr(main, "synthesize", lambda text: b"RIFF....WAVE")
-    monkeypatch.setattr(main, "transcribe", lambda audio: "hello jarvis")
     return TestClient(main.app, base_url="http://localhost:8000")
 
 
@@ -21,6 +19,12 @@ def test_index_served(client):
     r = client.get("/")
     assert r.status_code == 200
     assert "JARVIS" in r.text
+
+
+def test_page_has_no_voice_controls(client):
+    r = client.get("/")
+    assert 'id="mic"' not in r.text
+    assert 'id="voice"' not in r.text
 
 
 def test_chat_streams_tokens(client):
@@ -35,25 +39,31 @@ def test_chat_rejects_empty_message(client):
 
 
 def test_chat_brain_offline_returns_503(client, monkeypatch):
-    async def offline(messages, model=None):
-        raise BrainOffline("refused")
+    async def offline(messages):
+        raise BrainOffline("claude not found")
         yield  # pragma: no cover
 
     monkeypatch.setattr(main, "stream_chat", offline)
     r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]})
     assert r.status_code == 503
-    assert "Brain offline" in r.text
+    assert "Claude CLI" in r.text
 
 
-def test_tts_returns_wav(client):
-    r = client.post("/api/tts", json={"text": "Hello"})
-    assert r.status_code == 200
-    assert r.headers["content-type"] == "audio/wav"
+def test_chat_brain_error_shows_reason(client, monkeypatch):
+    async def broken(messages):
+        raise BrainError("Not logged in")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(main, "stream_chat", broken)
+    r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 502
+    assert "Not logged in" in r.text
 
 
-def test_stt_returns_text(client):
-    r = client.post("/api/stt", files={"audio": ("a.webm", b"xxxx", "audio/webm")})
-    assert r.json() == {"text": "hello jarvis"}
+def test_voice_endpoints_are_gone(client):
+    assert client.post("/api/tts", json={"text": "x"}).status_code == 404
+    assert client.post("/api/stt").status_code == 404
+    assert client.post("/api/warmup").status_code == 404
 
 
 def test_rejects_foreign_host(client):
@@ -66,20 +76,23 @@ def test_rejects_system_role_injection(client):
     assert r.status_code == 422
 
 
-def test_stt_rejects_huge_upload(client):
-    r = client.post("/api/stt", files={"audio": ("a.webm", b"x" * (main.MAX_AUDIO_BYTES + 1), "audio/webm")})
-    assert r.status_code == 413
+async def test_stream_stops_and_closes_brain_when_client_disconnects(monkeypatch):
+    closed = []
 
+    async def endless(messages):
+        try:
+            while True:
+                yield "word "
+        finally:
+            closed.append(True)
 
-def test_chat_ollama_error_shows_reason(client, monkeypatch):
-    from jarvis.llm import OllamaError
+    monkeypatch.setattr(main, "stream_chat", endless)
 
-    async def broken(messages, model=None):
-        raise OllamaError("model 'qwen3:4b' not found")
-        yield  # pragma: no cover
+    class GoneRequest:
+        async def is_disconnected(self):
+            return True
 
-    monkeypatch.setattr(main, "stream_chat", broken)
-    r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]})
-    assert r.status_code == 502
-    assert "not found" in r.text
-    assert "ollama pull" in r.text
+    resp = await main.chat(main.ChatRequest(messages=[{"role": "user", "content": "hi"}]), GoneRequest())
+    chunks = [c async for c in resp.body_iterator]
+    assert chunks == ["word "]  # only the first token, then it stops
+    assert closed == [True]

@@ -13,21 +13,16 @@
   </header>
 
   <main id="log" class="log" aria-live="polite">
-    <p class="hint">Type a message or press the mic to talk.</p>
+    <p class="hint">Ask about coding, networking, cybersecurity and ethical hacking, or Linux and Ubuntu.</p>
   </main>
 
   <form id="composer" class="composer" autocomplete="off">
-    <button type="button" id="mic" class="icon-btn" aria-label="Talk to JARVIS" title="Talk (click again to stop)">
-      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
-    </button>
-    <textarea id="input" rows="1" placeholder="Message JARVIS" aria-label="Message JARVIS"></textarea>
-    <button type="button" id="voice" class="icon-btn on" aria-pressed="true" aria-label="Spoken replies on" title="Spoken replies on/off">
-      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3Zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4Z"/></svg>
-    </button>
+    <textarea id="input" rows="1" placeholder="Ask JARVIS a technical question (Shift+Enter for a new line)" aria-label="Message JARVIS"></textarea>
     <button type="submit" id="send" class="send">Send</button>
   </form>
 
   <script src="/static/ring.js"></script>
+  <script src="/static/markdown.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

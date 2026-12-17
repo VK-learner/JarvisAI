@@ -3,3 +3,4 @@
 models/
 __pycache__/
 .idea/workspace.xml
+jarvis.log
