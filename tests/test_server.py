@@ -132,3 +132,8 @@ def test_allows_same_origin_post(client):
     r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]},
                     headers={"origin": "http://localhost:8000"})
     assert r.status_code == 200
+
+
+def test_page_and_static_files_are_revalidated(client):
+    assert client.get("/").headers["cache-control"] == "no-cache"
+    assert client.get("/static/app.js").headers["cache-control"] == "no-cache"

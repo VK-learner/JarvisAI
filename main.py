@@ -25,7 +25,10 @@ async def same_origin_only(request, call_next):
     origin = request.headers.get("origin")
     if request.method == "POST" and origin and origin not in ALLOWED_ORIGINS:
         return PlainTextResponse("Forbidden", status_code=403)
-    return await call_next(request)
+    response = await call_next(request)
+    if request.method == "GET":
+        response.headers["Cache-Control"] = "no-cache"  # always check for a newer page/script/style
+    return response
 
 
 class Message(BaseModel):

@@ -2,8 +2,10 @@
 """JARVIS floating widget: a small glowing icon that opens a compact chat box.
 
 Runs on the system python3 (GTK 3 + WebKit2 come from Ubuntu packages, not the .venv).
-Click the icon to open the chat; drag it to move it; right-click for a menu.
-Box buttons: _ back to the icon, fit to screen (toggle), x quit the widget (the JARVIS server keeps running).
+Two windows: the floating icon and the chat box (shown one at a time; the box is only hidden,
+so the chat is kept). Click the icon to open the chat; drag it to move it; right-click the icon
+or the box's title bar for a menu.
+Box buttons: Minimize (back to the icon), Full screen / Small box (toggle), Quit (the server keeps running).
 """
 import math
 import signal
@@ -31,10 +33,10 @@ window.jarvis { background: transparent; }
   border-radius: 14px;
 }
 .bar { background: #0a1c2e; border-radius: 14px 14px 0 0; border-bottom: 1px solid #16324d; padding: 4px 6px 4px 14px; }
-.bar label { color: #8fe3ff; font-weight: bold; letter-spacing: 2px; }
+.bar .title { color: #8fe3ff; font-weight: bold; letter-spacing: 2px; }
 .bar button {
-  background: transparent; border: none; box-shadow: none; color: #6d87a0;
-  min-width: 30px; min-height: 26px; padding: 0; border-radius: 7px;
+  background: transparent; border: 1px solid #16324d; box-shadow: none; color: #b8cfe2;
+  min-height: 24px; padding: 0 8px; border-radius: 7px; font-size: 12px;
 }
 .bar button:hover { background: #16324d; color: #d3e2ef; }
 .bar button.quit:hover { background: #8a2b2b; color: #ffffff; }
@@ -45,46 +47,53 @@ STARTING_HTML = """<html><body style="background:#04101d;color:#6d87a0;font:15px
 display:grid;place-items:center;height:90vh;margin:0">JARVIS is starting&hellip;</body></html>"""
 
 
-class Widget(Gtk.ApplicationWindow):
-    def __init__(self, app):
-        super().__init__(application=app, title="JARVIS")
-        self.get_style_context().add_class("jarvis")
-        self.set_decorated(False)
-        self.set_keep_above(True)
-        self.stick()  # on every workspace
-        self.set_icon_name("utilities-terminal")
-        visual = self.get_screen().get_rgba_visual()
-        if visual:
-            self.set_visual(visual)
-        self.set_app_paintable(True)
+def _floating_window(app: Gtk.Application) -> Gtk.ApplicationWindow:
+    win = Gtk.ApplicationWindow(application=app, title="JARVIS")
+    win.get_style_context().add_class("jarvis")
+    win.set_decorated(False)
+    win.set_keep_above(True)
+    win.stick()  # on every workspace
+    win.set_icon_name("utilities-terminal")
+    visual = win.get_screen().get_rgba_visual()
+    if visual:
+        win.set_visual(visual)
+    win.set_app_paintable(True)
+    win.connect("delete-event", lambda *a: (app.quit(), True)[1])
+    return win
 
-        self.mode = "icon"
+
+class Widget:
+    def __init__(self, app: Gtk.Application):
+        self.app = app
         self.maximized = False
         self.press = None          # (x_root, y_root, button, time) while the icon is held down
         self.save_id = 0
         self.retry_id = 0
         self.phase = 0.0
+        self.ignore_moves_until = 0
 
-        self.stack = Gtk.Stack()
-        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
-        self.stack.set_hhomogeneous(False)  # size to the visible child, so the icon can be 64 px
-        self.stack.set_vhomogeneous(False)
-        self.stack.add_named(self._build_icon(), "icon")
-        self.stack.add_named(self._build_box(), "box")
-        self.add(self.stack)
+        self.icon_win = _floating_window(app)
+        self.icon_win.set_skip_taskbar_hint(True)
+        self.icon_win.set_resizable(False)
+        self.icon_win.add(self._build_icon())
+        self.icon_win.connect("configure-event", self._on_icon_moved)
 
-        self.connect("configure-event", self._on_configure)
-        self.connect("window-state-event", self._on_state)
-        self.connect("delete-event", lambda *a: (self.get_application().quit(), True)[1])
+        self.box_win = _floating_window(app)
+        self.box_win.set_default_size(wl.BOX_W, wl.BOX_H)
+        self.box_win.add(self._build_box())
+        self.box_win.connect("window-state-event", self._on_state)
 
-        self.show_all()
         self.show_icon()
         GLib.timeout_add(50, self._tick)
+
+    def present(self):
+        """Launched again (app menu): bring JARVIS forward."""
+        (self.box_win if self.box_win.get_visible() else self.icon_win).present()
 
     # ---------- screen helpers ----------
     def _workarea(self):
         display = Gdk.Display.get_default()
-        win = self.get_window()
+        win = self.icon_win.get_window()
         mon = display.get_monitor_at_window(win) if win else display.get_primary_monitor()
         mon = mon or display.get_monitor(0)
         return mon.get_workarea()  # excludes the top bar / dock
@@ -108,7 +117,7 @@ class Widget(Gtk.ApplicationWindow):
         ev.connect("button-press-event", self._icon_press)
         ev.connect("motion-notify-event", self._icon_motion)
         ev.connect("button-release-event", self._icon_release)
-        ev.set_tooltip_text("JARVIS: click to chat, drag to move, right-click for menu")
+        ev.set_tooltip_text("JARVIS: click to chat, drag to move, right-click for options")
         self.icon_area = area
         return ev
 
@@ -147,14 +156,14 @@ class Widget(Gtk.ApplicationWindow):
         return False
 
     def _tick(self):
-        if self.mode == "icon" and self.get_visible():
+        if self.icon_win.get_visible():
             self.phase += 0.12
             self.icon_area.queue_draw()
         return True
 
     def _icon_press(self, w, ev):
         if ev.button == 3:
-            self._menu(ev)
+            self._menu(ev, self.icon_win)
             return True
         if ev.button == 1 and ev.type == Gdk.EventType.BUTTON_PRESS:
             self.press = (ev.x_root, ev.y_root, ev.button, ev.time)
@@ -164,48 +173,77 @@ class Widget(Gtk.ApplicationWindow):
         if self.press and wl.is_drag(ev.x_root - self.press[0], ev.y_root - self.press[1]):
             x, y, button, t = self.press
             self.press = None
-            self.begin_move_drag(button, int(x), int(y), t)  # window manager moves it; configure-event saves it
+            self.icon_win.begin_move_drag(button, int(x), int(y), t)  # window manager moves it; configure saves it
         return True
 
     def _icon_release(self, w, ev):
         if self.press and ev.button == 1:
             self.press = None
-            self.show_box()
+            self.show_small()
         return True
 
-    def _menu(self, ev):
+    def _on_icon_moved(self, w, ev):
+        if GLib.get_monotonic_time() < self.ignore_moves_until:
+            return False
+        if self.save_id:  # remember where the icon was dragged to (debounced)
+            GLib.source_remove(self.save_id)
+        self.save_id = GLib.timeout_add(400, self._save_icon_pos)
+        return False
+
+    def _save_icon_pos(self):
+        self.save_id = 0
+        if self.icon_win.get_visible():
+            x, y = self.icon_win.get_position()
+            wa = self._workarea()
+            wl.save_pos(POS_FILE, x - wa.x, y - wa.y)
+        return False
+
+    # ---------- menu ----------
+    def _menu(self, ev, parent):
+        """Right-click menu (icon or title bar): every window option in one place."""
         menu = Gtk.Menu()
-        for label, fn in (("Open JARVIS", self.show_box), ("Open in browser", self._open_browser),
-                          ("Quit widget", self.get_application().quit)):
+        items = [("Open small chat box", self.show_small),
+                 ("Full screen", self.show_full),
+                 ("Minimize to icon", self.show_icon),
+                 None,
+                 ("Open in browser", self._open_browser),
+                 None,
+                 ("Quit JARVIS", self.app.quit)]
+        for entry in items:
+            if entry is None:
+                menu.append(Gtk.SeparatorMenuItem())
+                continue
+            label, fn = entry
             item = Gtk.MenuItem(label=label)
             item.connect("activate", lambda _i, f=fn: f())
             menu.append(item)
         menu.show_all()
-        menu.attach_to_widget(self, None)
+        menu.attach_to_widget(parent, None)
         menu.popup_at_pointer(ev)
 
     def _open_browser(self):
-        Gtk.show_uri_on_window(self, URL, Gdk.CURRENT_TIME)
+        Gtk.show_uri_on_window(None, URL, Gdk.CURRENT_TIME)
 
     # ---------- chat box ----------
     def _build_box(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         box.get_style_context().add_class("box")
 
-        bar = Gtk.Box(spacing=2)
+        bar = Gtk.Box(spacing=4)
         bar.get_style_context().add_class("bar")
         title = Gtk.Label(label="JARVIS", xalign=0)
+        title.get_style_context().add_class("title")
         bar.pack_start(title, True, True, 0)
-        for icon, tip, fn, cls in (("window-minimize-symbolic", "Minimize to icon", self.show_icon, None),
-                                   ("view-fullscreen-symbolic", "Fit to screen", self.toggle_fit, None),
-                                   ("window-close-symbolic", "Quit widget", self.get_application().quit, "quit")):
-            b = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.MENU)
+        for text, tip, fn, cls in (("\u2013  Minimize", "Shrink to the floating icon (chat is kept)", self.show_icon, None),
+                                   ("\u26f6  Full screen", "Fit to screen", self.toggle_fit, "fit"),
+                                   ("\u2715  Quit", "Close JARVIS (reopen from the app menu)", self.app.quit, "quit")):
+            b = Gtk.Button(label=text)
             b.set_tooltip_text(tip)
             b.set_relief(Gtk.ReliefStyle.NONE)
             b.connect("clicked", lambda _b, f=fn: f())
             if cls:
                 b.get_style_context().add_class(cls)
-            if fn == self.toggle_fit:
+            if cls == "fit":
                 self.fit_btn = b
             bar.pack_start(b, False, False, 0)
         drag = Gtk.EventBox()
@@ -214,20 +252,22 @@ class Widget(Gtk.ApplicationWindow):
 
         self.web = WebKit2.WebView()
         self.web.get_style_context().add_class("web")
-        settings = self.web.get_settings()
-        settings.set_javascript_can_access_clipboard(True)  # Copy buttons on code blocks
+        self.web.get_settings().set_javascript_can_access_clipboard(True)  # Copy buttons on code blocks
         self.web.connect("load-failed", self._load_failed)
         self.web.load_uri(URL)
 
         box.pack_start(drag, False, False, 0)
         box.pack_start(self.web, True, True, 0)
+        box.show_all()
         return box
 
     def _bar_press(self, w, ev):
-        if ev.button == 1 and ev.type == Gdk.EventType._2BUTTON_PRESS:
+        if ev.button == 3:
+            self._menu(ev, self.box_win)
+        elif ev.button == 1 and ev.type == Gdk.EventType._2BUTTON_PRESS:
             self.toggle_fit()
         elif ev.button == 1 and not self.maximized:
-            self.begin_move_drag(ev.button, int(ev.x_root), int(ev.y_root), ev.time)
+            self.box_win.begin_move_drag(ev.button, int(ev.x_root), int(ev.y_root), ev.time)
         return True
 
     def _load_failed(self, web, event, uri, error):
@@ -246,58 +286,49 @@ class Widget(Gtk.ApplicationWindow):
     # ---------- modes ----------
     def show_icon(self):
         if self.maximized:
-            self.unmaximize()
-        self.mode = "icon"
-        self.stack.set_visible_child_name("icon")
-        self.set_skip_taskbar_hint(True)
-        self.resize(wl.ICON, wl.ICON)
-        self.move(*self._icon_pos())
+            self.box_win.unmaximize()   # so it reopens as the small box
+        self.box_win.hide()
+        pos = self._icon_pos()
+        self.ignore_moves_until = GLib.get_monotonic_time() + 1_000_000  # don't save where Ubuntu first places it
+        self.icon_win.move(*pos)
+        self.icon_win.show_all()
+        self.icon_win.move(*pos)  # again after mapping: the window manager may have placed it elsewhere
 
-    def show_box(self):
+    def show_small(self):
+        if self.box_win.get_visible() and self.maximized:
+            self.box_win.unmaximize()
+            return
         ix, iy = self._icon_pos()
         wa = self._workarea()
         x, y = wl.box_pos(ix - wa.x, iy - wa.y, wa.width, wa.height)
-        self.mode = "box"
-        self.stack.set_visible_child_name("box")
-        self.set_skip_taskbar_hint(False)
-        self.resize(wl.BOX_W, wl.BOX_H)
-        self.move(wa.x + x, wa.y + y)
-        self.present()
+        self.icon_win.hide()
+        self.box_win.resize(wl.BOX_W, wl.BOX_H)
+        self.box_win.move(wa.x + x, wa.y + y)
+        self.box_win.present()
         self.web.grab_focus()
+
+    def show_full(self):
+        if not self.box_win.get_visible():
+            self.show_small()
+        self.box_win.maximize()
 
     def toggle_fit(self):
         if self.maximized:
-            self.unmaximize()
+            self.box_win.unmaximize()
         else:
-            self.maximize()
+            self.box_win.maximize()
 
     def _on_state(self, w, ev):
         self.maximized = bool(ev.new_window_state & Gdk.WindowState.MAXIMIZED)
-        self.fit_btn.set_image(Gtk.Image.new_from_icon_name(
-            "view-restore-symbolic" if self.maximized else "view-fullscreen-symbolic", Gtk.IconSize.MENU))
-        self.fit_btn.set_tooltip_text("Back to small box" if self.maximized else "Fit to screen")
-        return False
-
-    def _on_configure(self, w, ev):
-        if self.mode == "icon":  # remember where the icon was dragged to (debounced)
-            if self.save_id:
-                GLib.source_remove(self.save_id)
-            self.save_id = GLib.timeout_add(400, self._save_icon_pos)
-        return False
-
-    def _save_icon_pos(self):
-        self.save_id = 0
-        if self.mode == "icon":
-            x, y = self.get_position()
-            wa = self._workarea()
-            wl.save_pos(POS_FILE, x - wa.x, y - wa.y)
+        self.fit_btn.set_label("\u2750  Small box" if self.maximized else "\u26f6  Full screen")
+        self.fit_btn.set_tooltip_text("Back to the small chat box" if self.maximized else "Fit to screen")
         return False
 
 
 class App(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="local.jarvis.widget")
-        self.win = None
+        self.widget = None
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -307,10 +338,10 @@ class App(Gtk.Application):
                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
     def do_activate(self):
-        if self.win:            # launched again (app menu): just bring it forward
-            self.win.present()
+        if self.widget:            # launched again (app menu): just bring it forward
+            self.widget.present()
             return
-        self.win = Widget(self)
+        self.widget = Widget(self)
 
 
 def main():

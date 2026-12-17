@@ -11,7 +11,7 @@
 
 * { box-sizing: border-box; }
 
-html, body { height: 100%; margin: 0; }
+html, body { height: 100%; margin: 0; overflow-x: hidden; }
 
 body {
   background: radial-gradient(ellipse at 50% 0%, #0b2440 0%, var(--night) 60%);
@@ -19,6 +19,7 @@ body {
   font: 16px/1.55 var(--font);
   display: grid;
   grid-template-rows: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr);   /* never wider than the window (chat box) */
 }
 
 .stage {
@@ -71,6 +72,8 @@ body:not(.empty) .hint { display: none; }
 .msg.jarvis .who { font-size: .72rem; color: var(--muted); letter-spacing: .04em; margin-bottom: .25rem; }
 
 .model {
+  -webkit-appearance: none;
+  appearance: none;
   flex: none;
   max-width: 11rem;
   height: 46px;
@@ -78,7 +81,10 @@ body:not(.empty) .hint { display: none; }
   color: var(--text);
   border: 1px solid var(--line);
   border-radius: 14px;
-  padding: 0 .6rem;
+  padding: 0 1.6rem 0 .6rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238fe3ff' stroke-width='1.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right .55rem center;
   font: inherit;
   font-size: .85rem;
   cursor: pointer;
@@ -132,6 +138,7 @@ body:not(.empty) .hint { display: none; }
 
 textarea {
   flex: 1;
+  min-width: 0;   /* let it shrink in the narrow chat box */
   resize: none;
   max-height: 10rem;
   background: var(--deep);
@@ -183,5 +190,5 @@ textarea::placeholder { color: var(--muted); }
   .log { padding: .5rem .8rem 1rem; }
   .composer { padding: .5rem .6rem .7rem; }
   .msg.user { max-width: 85%; }
-  .model { max-width: 7.5rem; font-size: .78rem; padding: 0 .35rem; }
+  .model { max-width: 7.5rem; font-size: .78rem; padding: 0 1.3rem 0 .4rem; background-position: right .4rem center; }
 }
