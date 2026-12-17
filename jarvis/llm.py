@@ -1,18 +1,30 @@
-"""Asks Claude, through the Claude Code CLI you are logged into, and streams JARVIS's reply.
+"""Asks Claude or Gemini, through their CLIs you are logged into, and streams JARVIS's reply.
 
-Uses your normal Claude login (no API key). Claude gets no tools and no MCP servers here:
-JARVIS is a plain chatbot and cannot run commands or touch files.
+No API keys: each CLI uses its own saved login (Claude Code: your Claude plan; Antigravity CLI `agy`:
+your Google AI Pro plan). Both run chat-only: Claude gets no tools or MCP servers; Antigravity runs
+headless, where every command / file edit needs approval that nobody can give, so it is auto-denied
+(it may still search the web). JARVIS cannot run commands or change files.
 """
 import asyncio
 import json
 import os
 import shutil
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncIterator
 
-CLAUDE_BIN = os.environ.get("JARVIS_CLAUDE") or shutil.which("claude") or str(Path.home() / ".local/bin/claude")
-MODEL = os.environ.get("JARVIS_MODEL", "claude-sonnet-5-5")
+LOCAL_BIN = Path.home() / ".local/bin"
+CLAUDE_BIN = os.environ.get("JARVIS_CLAUDE") or shutil.which("claude") or str(LOCAL_BIN / "claude")
+AGY_BIN = os.environ.get("JARVIS_AGY") or shutil.which("agy") or str(LOCAL_BIN / "agy")
+STATE_DIR = Path.home() / ".cache" / "jarvis"   # Antigravity's work folder (holds only JARVIS's instructions)
+AGY_MAX_PROMPT_BYTES = 120_000                 # agy takes the prompt as one argument; Linux caps one at 128 KiB
+AGY_RULES = (
+    "[JARVIS chat: answer in text only. Do not run commands, edit files or use the browser; you may search "
+    "the web for recent facts. If asked to do something on the user's machine, explain how they can do it "
+    "themselves. Do not mention plans or tasks.]"
+)
+
 SYSTEM_PROMPT = (
     "You are JARVIS, a calm, witty British technical assistant. You help with programming and debugging, "
     "computer networking, cybersecurity and ethical hacking, and Linux (especially Ubuntu). "
@@ -30,18 +42,49 @@ MAX_HISTORY = 20          # messages of past conversation sent with each questio
 REPLY_TIMEOUT = 300       # seconds with no output before giving up
 
 
+@dataclass(frozen=True)
+class Model:
+    id: str
+    label: str
+    provider: str          # "claude" or "agy" (Gemini through the Antigravity CLI)
+    name: str | None       # model name passed to the CLI; None = the CLI's own default
+
+
+MODELS = {m.id: m for m in [
+    Model("claude-sonnet", "Claude Sonnet 5.5", "claude", "claude-sonnet-5-5"),
+    Model("claude-opus", "Claude Opus 5.5", "claude", "claude-opus-5-5"),
+    Model("gemini-fast", "Gemini 4 (fast)", "agy", "gemini-4-hydrogen-low"),
+    Model("gemini", "Gemini 4", "agy", "gemini-4-hydrogen-medium"),
+    Model("gemini-deep", "Gemini 4 (deep)", "agy", "gemini-4-hydrogen-high"),
+]}
+DEFAULT_MODEL = os.environ.get("JARVIS_MODEL", "claude-sonnet")
+BIN = {"claude": lambda: CLAUDE_BIN, "agy": lambda: AGY_BIN}
+NAME = {"claude": "Claude", "agy": "Gemini"}
+
+
 class BrainOffline(Exception):
-    """The Claude CLI is missing or could not start."""
+    """The AI's CLI is missing or could not start."""
 
 
 class BrainError(Exception):
-    """Claude answered with an error (not logged in, usage limit, crash...)."""
+    """The AI answered with an error (not logged in, usage limit, crash...)."""
 
 
-def claude_command() -> list[str]:
+def get_model(model_id: str | None) -> Model:
+    model = MODELS.get(model_id or DEFAULT_MODEL)
+    if not model:
+        raise ValueError(f"unknown model {model_id!r}")
+    return model
+
+
+def is_available(model: Model) -> bool:
+    return os.access(BIN[model.provider](), os.X_OK)
+
+
+def claude_command(name: str) -> list[str]:
     return [
         CLAUDE_BIN, "-p",
-        "--model", MODEL,
+        "--model", name,
         "--system-prompt", SYSTEM_PROMPT,
         "--tools", "",                 # no tools: chat only
         "--strict-mcp-config",         # no MCP servers
@@ -52,8 +95,44 @@ def claude_command() -> list[str]:
     ]
 
 
+def agy_command(name: str, prompt: str) -> list[str]:
+    return [
+        AGY_BIN,
+        "--output-format", "stream-json",
+        "--sandbox",                   # terminal restrictions on top of the headless auto-deny
+        "--model", name,
+        f"--print={prompt}",           # never --dangerously-skip-permissions: tools stay blocked
+    ]
+
+
+def agy_prompt(messages: list[dict]) -> str:
+    """JARVIS rules + transcript, trimmed (oldest messages first) to fit one command-line argument."""
+    msgs = messages[-MAX_HISTORY:]
+    while True:
+        prompt = f"{AGY_RULES}\n\n{build_prompt(msgs)}"
+        if len(prompt.encode()) <= AGY_MAX_PROMPT_BYTES:
+            return prompt
+        if len(msgs) > 1:
+            msgs = msgs[1:]
+            continue
+        room = AGY_MAX_PROMPT_BYTES - len(f"{AGY_RULES}\n\nUser: ".encode()) - 64
+        text = msgs[0]["content"].encode()[:room].decode(errors="ignore")
+        return f"{AGY_RULES}\n\nUser: {text}\n[message cut: too long]"
+
+
+def agy_workspace() -> Path:
+    """Antigravity's work folder: empty except JARVIS's instructions, which it reads as project context."""
+    ws = STATE_DIR / "agy-workspace"
+    ws.mkdir(parents=True, exist_ok=True)
+    rules = ws / ".antigravity.md"
+    text = f"# JARVIS\n\n{SYSTEM_PROMPT}\n\n{AGY_RULES}\n"
+    if not rules.exists() or rules.read_text() != text:
+        rules.write_text(text)
+    return ws
+
+
 def build_prompt(messages: list[dict]) -> str:
-    """The CLI takes one prompt, so send recent history as a labelled transcript.
+    """The CLIs take one prompt, so send recent history as a labelled transcript.
 
     Labelling every line also means a message like "/usage" is never read as a CLI command.
     """
@@ -68,49 +147,87 @@ def build_prompt(messages: list[dict]) -> str:
     return "\n".join(parts)
 
 
-async def stream_chat(messages: list[dict], cmd: list[str] | None = None) -> AsyncIterator[str]:
+def _parse_claude(msg: dict) -> tuple[str | None, str | None]:
+    """-> (reply text, error) from one Claude stream-json line."""
+    if msg.get("type") == "stream_event":
+        ev = msg.get("event", {})
+        if ev.get("type") == "content_block_delta" and ev.get("delta", {}).get("type") == "text_delta":
+            return ev["delta"].get("text") or None, None
+    elif msg.get("type") == "result" and msg.get("is_error"):
+        return None, str(msg.get("result") or msg.get("subtype") or "unknown error")
+    return None, None
+
+
+def _parse_agy(msg: dict) -> tuple[str | None, str | None]:
+    """-> (reply text, error) from one Antigravity stream-json line."""
+    if msg.get("event") == "step_update":
+        step = msg.get("step_update") or {}
+        if step.get("step_type") == "agent_response":
+            return step.get("text_delta") or None, None
+    elif msg.get("event") == "result":
+        res = msg.get("result") or {}
+        if res.get("status") == "ERROR":
+            return None, str(res.get("error") or "unknown error")
+        if res.get("denied_actions"):
+            return None, DENIED
+    return None, None
+
+
+DENIED = "Gemini tried to run a command or change a file, which JARVIS blocks. Ask how to do it instead."
+
+
+async def stream_chat(messages: list[dict], model_id: str | None = None, cmd: list[str] | None = None) -> AsyncIterator[str]:
+    model = get_model(model_id)
+    who = NAME[model.provider]
+    if model.provider == "claude":
+        cmd, cwd, parse, stdin_text = cmd or claude_command(model.name), tempfile.gettempdir(), _parse_claude, build_prompt(messages)
+    else:
+        cmd, cwd, parse, stdin_text = cmd or agy_command(model.name, agy_prompt(messages)), agy_workspace(), _parse_agy, ""
+
     try:
         proc = await asyncio.create_subprocess_exec(
-            *(cmd or claude_command()),
+            *cmd,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            cwd=tempfile.gettempdir(),  # away from any project's CLAUDE.md
+            cwd=cwd,
             limit=16 * 1024 * 1024,     # stream-json lines can be long
         )
     except OSError as e:
-        raise BrainOffline(f"{CLAUDE_BIN}: {e.strerror or e}") from e
+        raise BrainOffline(f"{cmd[0]}: {e.strerror or e}") from e
 
     stderr_task = asyncio.create_task(proc.stderr.read())  # read alongside stdout so neither pipe fills up
     try:
-        proc.stdin.write(build_prompt(messages).encode())
+        proc.stdin.write(stdin_text.encode())
         await proc.stdin.drain()
         proc.stdin.close()
 
         error = None
+        got_text = False
         while True:
             try:
                 line = await asyncio.wait_for(proc.stdout.readline(), REPLY_TIMEOUT)
             except asyncio.TimeoutError:
-                raise BrainError(f"no answer from Claude after {REPLY_TIMEOUT} s")
+                raise BrainError(f"no answer from {who} after {REPLY_TIMEOUT} s")
             if not line:
                 break
             try:
                 msg = json.loads(line)
             except ValueError:
+                continue  # CLIs sometimes print plain status lines
+            if not isinstance(msg, dict):
                 continue
-            if msg.get("type") == "stream_event":
-                ev = msg.get("event", {})
-                if ev.get("type") == "content_block_delta" and ev.get("delta", {}).get("type") == "text_delta":
-                    if ev["delta"].get("text"):
-                        yield ev["delta"]["text"]
-            elif msg.get("type") == "result" and msg.get("is_error"):
-                error = str(msg.get("result") or msg.get("subtype") or "unknown error")
+            text, err = parse(msg)
+            if text:
+                got_text = True
+                yield text
+            if err and not (err == DENIED and got_text):  # a blocked tool only matters if there was no answer
+                error = err
 
         code = await proc.wait()
         if error:
             raise BrainError(error[:300])
         if code != 0:
             stderr = (await stderr_task).decode(errors="replace").strip()
-            raise BrainError((stderr or f"claude exited with code {code}")[:300])
+            raise BrainError((stderr or f"{who} exited with code {code}")[-300:])
     finally:
         if proc.returncode is None:  # reply stopped early (Stop button, page closed): end the CLI too
             proc.kill()

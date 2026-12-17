@@ -76,12 +76,83 @@ def test_prompt_keeps_only_recent_history():
 
 
 def test_default_command_has_no_tools_and_no_mcp():
-    cmd = llm.claude_command()
+    cmd = llm.claude_command("claude-sonnet-5-5")
     assert cmd[cmd.index("--tools") + 1] == ""
     assert "--strict-mcp-config" in cmd
     assert "--no-session-persistence" in cmd
     assert "JARVIS" in cmd[cmd.index("--system-prompt") + 1]
     assert cmd[cmd.index("--model") + 1] == "claude-sonnet-5-5"
+
+
+def test_model_list_has_claude_and_gemini_and_a_valid_default():
+    providers = {m.provider for m in llm.MODELS.values()}
+    assert providers == {"claude", "agy"}
+    assert llm.DEFAULT_MODEL in llm.MODELS
+    assert llm.MODELS[llm.DEFAULT_MODEL].provider == "claude"
+
+
+def test_agy_command_never_auto_approves_tools():
+    cmd = llm.agy_command("gemini-4-hydrogen-medium", "User: hi")
+    assert "--dangerously-skip-permissions" not in cmd
+    assert "--sandbox" in cmd
+    assert cmd[cmd.index("--output-format") + 1] == "stream-json"
+    assert cmd[cmd.index("--model") + 1] == "gemini-4-hydrogen-medium"
+    assert cmd[-1].startswith("--print=") and cmd[-1].endswith("User: hi")
+
+
+def test_agy_prompt_tells_it_to_answer_in_text_and_fits_one_argument():
+    p = llm.agy_prompt([{"role": "user", "content": "hi"}])
+    assert "text only" in p and p.rstrip().endswith("User: hi")
+    big = [{"role": "user", "content": "x" * 60_000}, {"role": "assistant", "content": "y" * 60_000},
+           {"role": "user", "content": "latest question"}]
+    p = llm.agy_prompt(big)
+    assert len(p.encode()) <= llm.AGY_MAX_PROMPT_BYTES
+    assert p.rstrip().endswith("latest question")
+    huge = [{"role": "user", "content": "z" * 300_000}]
+    assert len(llm.agy_prompt(huge).encode()) <= llm.AGY_MAX_PROMPT_BYTES
+
+
+def test_agy_workspace_holds_jarvis_instructions(tmp_path, monkeypatch):
+    monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
+    ws = llm.agy_workspace()
+    assert "JARVIS" in (ws / ".antigravity.md").read_text()
+
+
+def step(text):
+    return {"event": "step_update", "step_update": {"step_type": "agent_response", "state": "ACTIVE", "text_delta": text}}
+
+
+def agy_result(**kw):
+    return {"event": "result", "result": {"status": "SUCCESS", **kw}}
+
+
+async def test_agy_stream_yields_text_deltas_only():
+    cmd = fake_claude(
+        {"event": "init", "init": {"model": "gemini-4-hydrogen-medium"}},
+        {"event": "step_update", "step_update": {"step_type": "user_input", "state": "DONE"}},
+        step("Hello"), step(", sir."),
+        {"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "search_web"}},
+        agy_result(),
+    )
+    tokens = await collect(llm.stream_chat([{"role": "user", "content": "hi"}], model_id="gemini", cmd=cmd))
+    assert tokens == ["Hello", ", sir."]
+
+
+async def test_agy_error_result_raises_brain_error():
+    cmd = fake_claude({"event": "result", "result": {"status": "ERROR", "error": "Quota exceeded"}}, exit_code=1)
+    with pytest.raises(llm.BrainError, match="Quota exceeded"):
+        await collect(llm.stream_chat([{"role": "user", "content": "hi"}], model_id="gemini", cmd=cmd))
+
+
+async def test_agy_blocked_tool_with_no_answer_explains_why():
+    cmd = fake_claude(agy_result(denied_actions=[{"action": "command", "display_name": "Bash"}]))
+    with pytest.raises(llm.BrainError, match="blocks"):
+        await collect(llm.stream_chat([{"role": "user", "content": "run ls"}], model_id="gemini", cmd=cmd))
+
+
+def test_unknown_model_id_raises():
+    with pytest.raises(ValueError):
+        llm.get_model("gpt-9")
 
 
 def test_system_prompt_covers_the_technical_topics():

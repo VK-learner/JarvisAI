@@ -68,9 +68,28 @@ body:not(.empty) .hint { display: none; }
 }
 .msg.jarvis { align-self: stretch; max-width: none; white-space: normal; padding-left: .9rem; border-left: 2px solid var(--core); }
 
+.msg.jarvis .who { font-size: .72rem; color: var(--muted); letter-spacing: .04em; margin-bottom: .25rem; }
+
+.model {
+  flex: none;
+  max-width: 11rem;
+  height: 46px;
+  background: var(--deep);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 0 .6rem;
+  font: inherit;
+  font-size: .85rem;
+  cursor: pointer;
+}
+.model:focus-visible { outline: 2px solid var(--ice); outline-offset: 1px; }
+.model option { background: var(--night); color: var(--text); }
+.model option:disabled { color: var(--muted); }
+
 /* formatted replies */
-.msg.jarvis > :first-child { margin-top: 0; }
-.msg.jarvis > :last-child { margin-bottom: 0; }
+.msg.jarvis > div > :first-child { margin-top: 0; }
+.msg.jarvis > div > :last-child { margin-bottom: 0; }
 .msg.jarvis p { margin: .55rem 0; white-space: pre-wrap; }
 .msg.jarvis h3, .msg.jarvis h4 { margin: 1rem 0 .4rem; color: var(--ice); font-size: 1.05rem; }
 .msg.jarvis h4 { font-size: .98rem; }
@@ -152,4 +171,17 @@ textarea::placeholder { color: var(--muted); }
 
 @media (prefers-reduced-motion: reduce) {
   #ring, .stage { transition: none; }
+}
+
+/* compact chat box (floating widget, ~420 px wide) */
+@media (max-width: 520px) {
+  body.empty #ring { width: 150px; height: 150px; }
+  body.empty .stage { padding-top: 4vh; }
+  #ring { width: 56px; height: 56px; }
+  .stage { padding-top: .4rem; }
+  .status { font-size: .8rem; margin: .2rem 0; }
+  .log { padding: .5rem .8rem 1rem; }
+  .composer { padding: .5rem .6rem .7rem; }
+  .msg.user { max-width: 85%; }
+  .model { max-width: 7.5rem; font-size: .78rem; padding: 0 .35rem; }
 }

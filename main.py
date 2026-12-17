@@ -1,4 +1,4 @@
-"""JARVIS: a simple chatbot powered by Claude. Run: python main.py, then open http://localhost:8000"""
+"""JARVIS: a technical chatbot powered by Claude or Gemini. Run: python main.py, then open http://localhost:8000"""
 from pathlib import Path
 from typing import Literal
 
@@ -6,12 +6,11 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
-from jarvis.llm import BrainError, BrainOffline, stream_chat
+from jarvis.llm import DEFAULT_MODEL, MODELS, NAME, BrainError, BrainOffline, get_model, is_available, stream_chat
 
 WEB = Path(__file__).resolve().parent / "web"
-OFFLINE_MSG = "Can't start the Claude CLI. Check it works: run `claude` in a terminal."
 
 app = FastAPI(title="JARVIS")
 # Only answer requests addressed to this machine (blocks DNS-rebinding from web pages)
@@ -26,6 +25,14 @@ class Message(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[Message]
+    model: str | None = None
+
+    @field_validator("model")
+    @classmethod
+    def known_model(cls, v):
+        if v is not None and v not in MODELS:
+            raise ValueError("unknown model")
+        return v
 
 
 @app.get("/")
@@ -33,17 +40,27 @@ def index():
     return FileResponse(WEB / "index.html")
 
 
+@app.get("/api/models")
+def models():
+    return {
+        "default": DEFAULT_MODEL,
+        "models": [{"id": m.id, "label": m.label, "available": is_available(m)} for m in MODELS.values()],
+    }
+
+
 @app.post("/api/chat")
 async def chat(req: ChatRequest, request: Request):
     if not req.messages or not req.messages[-1].content.strip():
         raise HTTPException(400, "Empty message")
-    tokens = stream_chat([m.model_dump() for m in req.messages])
+    who = NAME[get_model(req.model).provider]
+    tokens = stream_chat([m.model_dump() for m in req.messages], req.model)
     try:
         first = await anext(tokens, "")  # surface BrainOffline before the response starts
     except BrainOffline as e:
-        return PlainTextResponse(f"{OFFLINE_MSG} ({e})", status_code=503)
+        cli = who.lower()
+        return PlainTextResponse(f"Can't start the {who} CLI. Check it works: run `{cli}` in a terminal. ({e})", status_code=503)
     except BrainError as e:
-        return PlainTextResponse(f"Claude error: {e}", status_code=502)
+        return PlainTextResponse(f"{who} error: {e}", status_code=502)
 
     async def body():
         yield first

@@ -1,9 +1,10 @@
-// JARVIS chat: type a technical question, Claude's reply streams in (formatted as Markdown).
+// JARVIS chat: type a technical question, pick Claude or Gemini; the reply streams in (formatted as Markdown).
 const log = document.getElementById("log");
 const form = document.getElementById("composer");
 const input = document.getElementById("input");
 const sendBtn = document.getElementById("send");
 const statusEl = document.getElementById("status");
+const modelSel = document.getElementById("model");
 
 const history = [];          // {role, content}
 let busy = false;
@@ -22,6 +23,23 @@ function addMsg(kind, text = "") {
   return el;
 }
 
+// ---------- model picker (choice remembered in this browser) ----------
+async function loadModels() {
+  try {
+    const { default: def, models } = await (await fetch("/api/models")).json();
+    modelSel.replaceChildren(...models.map((m) => {
+      const o = new Option(m.available ? m.label : `${m.label} (not installed)`, m.id);
+      o.disabled = !m.available;
+      return o;
+    }));
+    const saved = localStorage.getItem("jarvis.model");
+    const usable = (id) => models.some((m) => m.id === id && m.available);
+    modelSel.value = usable(saved) ? saved : def;
+  } catch (e) { /* server not reachable yet: send() will report it */ }
+}
+modelSel.addEventListener("change", () => localStorage.setItem("jarvis.model", modelSel.value));
+loadModels();
+
 async function send(text) {
   text = text.trim();
   if (!text || busy) return;
@@ -32,13 +50,18 @@ async function send(text) {
   history.push({ role: "user", content: text });
   setState("thinking");
 
-  const bubble = addMsg("jarvis");
+  const wrap = addMsg("jarvis");
+  const tag = document.createElement("div");
+  tag.className = "who";
+  tag.textContent = modelSel.selectedOptions[0]?.textContent || "";
+  const bubble = document.createElement("div");
+  wrap.append(tag, bubble);
   let reply = "";
   try {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: history }),
+      body: JSON.stringify({ messages: history, model: modelSel.value || undefined }),
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(await res.text());
@@ -56,9 +79,9 @@ async function send(text) {
   } catch (e) {
     if (e.name === "AbortError") {
       if (reply) history.push({ role: "assistant", content: reply });
-      else { bubble.remove(); history.pop(); }
+      else { wrap.remove(); history.pop(); }
     } else {
-      bubble.remove();
+      wrap.remove();
       history.pop();
       addMsg("error", e instanceof TypeError ? "Couldn't reach JARVIS. Is main.py running?" : e.message);
     }
