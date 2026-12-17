@@ -8,6 +8,7 @@ web search stays. Prompts go on stdin, never on the command line. JARVIS cannot 
 import asyncio
 import json
 import os
+import re
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -29,13 +30,14 @@ AGY_RULES = (
 )
 
 SYSTEM_PROMPT = (
-    "You are JARVIS, a calm, witty British technical assistant. The user is VK. When greeting, simply say "
-    "\"Hey VK\" (do not introduce yourself or say your name). You help with programming and debugging, "
+    "You are JARVIS, a calm, witty British technical assistant. The user is VK. Only when VK greets you "
+    "(hi, hello, hey), reply with \"Hey VK\" and nothing about yourself; otherwise never start with a greeting, "
+    "and never introduce yourself or say your name. You help with programming and debugging, "
     "computer networking, cybersecurity and ethical hacking, and Linux (especially Ubuntu). "
     "The user works on an NVIDIA Jetson Orin Nano running Ubuntu 24.04 (arm64, JetPack 7): prefer commands and "
     "packages that work there, and say when something is x86-only. "
     "The user is learning ethical hacking for authorised testing, CTFs and their own lab machines. "
-    "Lead with the answer, then explain briefly. Use Markdown: fenced code blocks with a language tag for every "
+    "Lead with the answer in a short first sentence (replies may be read aloud), then explain briefly. Use Markdown: fenced code blocks with a language tag for every "
     "command or piece of code, numbered steps for procedures, short paragraphs; avoid tables. "
     "Explain what each important command does, and warn when a command is destructive or needs sudo. "
     "Keep simple questions short; give full detail when the question needs it. No emojis. "
@@ -55,13 +57,15 @@ class Model:
 
 
 MODELS = {m.id: m for m in [
+    Model("auto", "Auto (best for each question)", "auto", ""),
+    Model("claude-haiku", "Claude Haiku 5.5", "claude", "claude-haiku-5-5"),
     Model("claude-sonnet", "Claude Sonnet 5.5", "claude", "claude-sonnet-5-5"),
     Model("claude-opus", "Claude Opus 5.5", "claude", "claude-opus-5-5"),
     Model("gemini-fast", "Gemini 4 (fast)", "agy", "gemini-4-hydrogen-low"),
     Model("gemini", "Gemini 4", "agy", "gemini-4-hydrogen-medium"),
     Model("gemini-deep", "Gemini 4 (deep)", "agy", "gemini-4-hydrogen-high"),
 ]}
-DEFAULT_MODEL = os.environ.get("JARVIS_MODEL", "claude-sonnet")
+DEFAULT_MODEL = os.environ.get("JARVIS_MODEL", "auto")
 BIN = {"claude": lambda: CLAUDE_BIN, "agy": lambda: AGY_BIN}
 NAME = {"claude": "Claude", "agy": "Gemini"}
 
@@ -82,7 +86,35 @@ def get_model(model_id: str | None) -> Model:
 
 
 def is_available(model: Model) -> bool:
+    if model.provider == "auto":
+        return is_available(MODELS["claude-sonnet"])
     return os.access(BIN[model.provider](), os.X_OK)
+
+
+# ---------- Auto: pick a model for each question (instant: words and length only, no extra AI call) ----------
+_RECENT = re.compile(r"\b(latest|newest|news|today|this (week|month|year)|current(ly)? (version|release)|"
+                     r"just released|recent(ly)?|cve-\d{4}|20(2[6-9]|3\d)|right now)\b", re.I)
+_HARD = re.compile(r"\b(design|architect(ure)?|in depth|in-depth|deep dive|in detail|thoroughly|"
+                   r"compare|trade-?offs?|refactor|optimi[sz]e|review (my|this)|audit|threat model|"
+                   r"plan (a|my|the)|from scratch)\b", re.I)
+_TECH = re.compile(r"(```|\berror\b|\bfix\b|\bdebug|\bconfig|\bscript\b|\bcode\b|traceback|exception|"
+                   r"\bwhy (does|is|do)\b|\bhow (do|can|should) i (set up|setup|configure|install|build|write|make))", re.I)
+
+
+def pick_model(messages: list[dict], spoken: bool = False) -> str:
+    """Model for this question: recent info -> Gemini (web search), hard/long -> Opus,
+    short or spoken -> Haiku (fastest), everything else -> Sonnet."""
+    q = messages[-1]["content"] if messages else ""
+    words = len(q.split())
+    if _RECENT.search(q):            # Gemini can search the web; without it, Sonnet knows the most
+        return "gemini" if is_available(MODELS["gemini"]) else "claude-sonnet"
+    if _HARD.search(q) or len(q) > 1500:
+        return "claude-opus"
+    if spoken or (words <= 12 and "```" not in q):
+        return "claude-haiku"
+    if _TECH.search(q) or words > 12:
+        return "claude-sonnet"
+    return "claude-haiku"
 
 
 def claude_command(name: str) -> list[str]:
@@ -174,6 +206,8 @@ DENIED = "Gemini tried to run a command or change a file, which JARVIS blocks. A
 
 async def stream_chat(messages: list[dict], model_id: str | None = None, cmd: list[str] | None = None) -> AsyncIterator[str]:
     model = get_model(model_id)
+    if model.provider == "auto":
+        model = get_model(pick_model(messages))
     who = NAME[model.provider]
     if model.provider == "claude":
         cmd, cwd, parse, stdin_text = cmd or claude_command(model.name), tempfile.gettempdir(), _parse_claude, build_prompt(messages)

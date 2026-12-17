@@ -1,0 +1,13 @@
+[Unit]
+Description=JARVIS voice on the GPU (Kokoro George, 127.0.0.1:8179)
+Before=jarvis.service
+
+[Service]
+# Environment made by scripts/setup_voice_gpu.sh
+ExecStart=%h/src/jarvis-voice-gpu/bin/python %h/VK/JARVIS/jarvis/voice_gpu.py
+Environment=HF_HUB_OFFLINE=1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -86,9 +86,8 @@ def test_default_command_has_no_tools_and_no_mcp():
 
 def test_model_list_has_claude_and_gemini_and_a_valid_default():
     providers = {m.provider for m in llm.MODELS.values()}
-    assert providers == {"claude", "agy"}
+    assert providers == {"auto", "claude", "agy"}
     assert llm.DEFAULT_MODEL in llm.MODELS
-    assert llm.MODELS[llm.DEFAULT_MODEL].provider == "claude"
 
 
 def test_agy_command_never_auto_approves_and_denies_every_tool():
@@ -164,4 +163,47 @@ def test_system_prompt_covers_the_technical_topics():
 
 def test_system_prompt_greets_vk_without_self_introduction():
     assert "Hey VK" in llm.SYSTEM_PROMPT
-    assert "do not introduce yourself" in llm.SYSTEM_PROMPT
+    assert "never introduce yourself" in llm.SYSTEM_PROMPT
+    assert "never start with a greeting" in llm.SYSTEM_PROMPT
+
+
+def _ask(text):
+    return [{"role": "user", "content": text}]
+
+
+def test_auto_simple_question_uses_haiku():
+    assert llm.pick_model(_ask("What does chmod 755 do?")) == "claude-haiku"
+    assert llm.pick_model(_ask("hi")) == "claude-haiku"
+
+
+def test_auto_normal_technical_question_uses_sonnet():
+    q = "My Python Flask app returns a 502 behind nginx on the Jetson, how do I find out why and fix the config?"
+    assert llm.pick_model(_ask(q)) == "claude-sonnet"
+
+
+def test_auto_hard_or_long_question_uses_opus():
+    assert llm.pick_model(_ask("Design a secure home lab network with VLANs, explained in depth")) == "claude-opus"
+    assert llm.pick_model(_ask("Why does this crash?\n```python\n" + "x = 1\n" * 300 + "```")) == "claude-opus"
+
+
+def test_auto_recent_info_uses_gemini_when_installed(monkeypatch):
+    monkeypatch.setattr(llm, "is_available", lambda m: True)
+    assert llm.pick_model(_ask("What is the latest Linux kernel version?")) == "gemini"
+    assert llm.pick_model(_ask("Any news about CVE-2026-1234?")) == "gemini"
+
+
+def test_auto_recent_info_falls_back_to_sonnet_without_gemini(monkeypatch):
+    monkeypatch.setattr(llm, "is_available", lambda m: m.provider == "claude")
+    assert llm.pick_model(_ask("What is the latest Linux kernel version?")) == "claude-sonnet"
+
+
+def test_auto_spoken_questions_prefer_speed():
+    q = "How do I set up an SSH key so I can log in to the Jetson from my laptop without a password?"
+    assert llm.pick_model(_ask(q)) == "claude-sonnet"
+    assert llm.pick_model(_ask(q), spoken=True) == "claude-haiku"
+
+
+def test_auto_is_the_default_and_haiku_is_listed():
+    assert llm.DEFAULT_MODEL == "auto"
+    assert llm.MODELS["claude-haiku"].name == "claude-haiku-5-5"
+    assert llm.MODELS["auto"].provider == "auto"

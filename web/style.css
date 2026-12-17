@@ -164,7 +164,9 @@ textarea::placeholder { color: var(--muted); }
 }
 
 .icon-btn.on { color: var(--ice); border-color: var(--core); }
-#mic.recording { background: var(--core); color: var(--night); border-color: var(--ice); }
+#mic.live { background: var(--core); color: var(--night); border-color: var(--ice); }
+#mute.on { background: #5a1d24; color: #ffb4bd; border-color: #c4495a; }
+.icon-btn[hidden] { display: none; }
 
 .send {
   width: auto;

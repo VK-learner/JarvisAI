@@ -30,6 +30,7 @@ def test_page_has_mic_and_speaker_controls(client):
     r = client.get("/")
     assert 'id="mic"' in r.text
     assert 'id="voice"' in r.text
+    assert 'id="mute"' in r.text
 
 
 def test_chat_streams_tokens(client):
@@ -178,3 +179,18 @@ def test_stt_unreadable_audio_gives_clear_400(client, monkeypatch):
     r = client.post("/api/stt", files={"audio": ("a", b"garbage", "audio/mp4")})
     assert r.status_code == 400
     assert "recording" in r.text.lower()
+
+
+
+def test_auto_reports_the_model_it_picked(client, monkeypatch):
+    monkeypatch.setattr(main, "pick_model", lambda messages, spoken=False: "claude-haiku")
+    r = client.post("/api/chat", json={"model": "auto", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.headers["x-jarvis-model"] == "Claude Haiku 5.5"
+    assert seen_models[-1] == "claude-haiku"
+
+
+def test_auto_passes_spoken_flag(client, monkeypatch):
+    seen = []
+    monkeypatch.setattr(main, "pick_model", lambda messages, spoken=False: seen.append(spoken) or "claude-sonnet")
+    client.post("/api/chat", json={"spoken": True, "messages": [{"role": "user", "content": "hi"}]})
+    assert seen == [True]

@@ -1,0 +1,12 @@
+[Unit]
+Description=JARVIS speech recognition on the GPU (whisper.cpp, 127.0.0.1:8178)
+Before=jarvis.service
+
+[Service]
+# Built by scripts/build_whisper_gpu.sh
+ExecStart=%h/src/whisper.cpp/build/bin/whisper-server --host 127.0.0.1 --port 8178 -m %h/src/whisper.cpp/models/ggml-small.en.bin -l en -t 4 --no-timestamps -bs 1 -bo 1
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

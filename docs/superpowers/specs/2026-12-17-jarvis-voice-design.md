@@ -26,3 +26,29 @@ The user wants to talk with JARVIS by voice. The earlier voice (Piper + Whisper)
 - Page: mic + speaker buttons; speech per sentence as the reply streams; markdown and code blocks stripped
   from speech ("the code is on screen").
 - Widget: allow mic for http://localhost:8000 only; allow audio playback without extra click.
+
+---
+
+# v2: hands-free conversation on the GPU (2026-12-17)
+
+User: "it is still not real time … it should hear me continuously and i should have option to mute mic like
+gemini". Chose: "use the gpu, free 3-5 s is fine".
+
+## Goals
+- Time from end of speech to JARVIS starting to talk: ~3-5 s (was ~10-12 s), free and offline except the AI.
+- Conversation mode: mic stays on; each pause sends what was said; replies are always spoken.
+- Mute button (like Gemini Live): stops listening without ending the conversation. End button leaves the mode.
+- Talking over JARVIS interrupts it (safe: the user wears headphones, so it can't hear itself).
+
+## Approaches (speech recognition was the bottleneck: ~5-7 s of ~10-12 s)
+1. **whisper.cpp built with CUDA (chosen)**: runs small.en on the Orin GPU; CUDA 13.2 + cmake are installed.
+   Kept loaded by a local `whisper-server` (127.0.0.1 only) as its own user service.
+2. Rebuild CTranslate2 with CUDA for faster-whisper: same result, much longer and more fragile build.
+3. Online realtime voice APIs: instant but API key + per-minute cost (rejected by the user).
+
+## Design
+- `jarvis-whisper.service` runs whisper.cpp's server with ggml small.en on the GPU; `jarvis/stt.py` posts the WAV
+  to it, and falls back to the CPU model if it is not running.
+- Kokoro: try onnxruntime with CUDA; keep CPU if no build exists. First spoken chunk is kept short (split a long
+  first sentence at a comma) so speech starts sooner.
+- Page: mic button starts/ends conversation mode; mute button while live; silence to end a phrase 0.8 s.

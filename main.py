@@ -12,7 +12,8 @@ from pydantic import BaseModel, field_validator
 
 from jarvis.stt import transcribe
 from jarvis.tts import synthesize
-from jarvis.llm import DEFAULT_MODEL, MODELS, NAME, BrainError, BrainOffline, get_model, is_available, stream_chat
+from jarvis.llm import (DEFAULT_MODEL, MODELS, NAME, BrainError, BrainOffline, get_model, is_available,
+                        pick_model, stream_chat)
 
 WEB = Path(__file__).resolve().parent / "web"
 MAX_AUDIO_BYTES = 10 * 1024 * 1024  # ~10 min of mic audio
@@ -49,6 +50,7 @@ class TTSRequest(BaseModel):
 class ChatRequest(BaseModel):
     messages: list[Message]
     model: str | None = None
+    spoken: bool = False     # asked by voice: Auto prefers the fastest model
 
     @field_validator("model")
     @classmethod
@@ -75,8 +77,13 @@ def models():
 async def chat(req: ChatRequest, request: Request):
     if not req.messages or not req.messages[-1].content.strip():
         raise HTTPException(400, "Empty message")
-    who = NAME[get_model(req.model).provider]
-    tokens = stream_chat([m.model_dump() for m in req.messages], req.model)
+    messages = [m.model_dump() for m in req.messages]
+    model_id = req.model or DEFAULT_MODEL
+    if model_id == "auto":
+        model_id = pick_model(messages, spoken=req.spoken)
+    model = get_model(model_id)
+    who = NAME[model.provider]
+    tokens = stream_chat(messages, model_id)
     try:
         first = await anext(tokens, "")  # surface BrainOffline before the response starts
     except BrainOffline as e:
@@ -97,7 +104,8 @@ async def chat(req: ChatRequest, request: Request):
         finally:
             await tokens.aclose()  # ends the Claude CLI right away
 
-    return StreamingResponse(body(), media_type="text/plain; charset=utf-8")
+    return StreamingResponse(body(), media_type="text/plain; charset=utf-8",
+                             headers={"X-Jarvis-Model": model.label})   # which model answered (for Auto)
 
 
 @app.post("/api/stt")
@@ -125,10 +133,8 @@ if __name__ == "__main__":
 
     import uvicorn
 
-    from jarvis.stt import _model as load_whisper
-    from jarvis.tts import _kokoro as load_kokoro
-
-    # Load the ears and voice now, so the first mic use / spoken reply isn't slow
-    threading.Thread(target=lambda: (load_kokoro(), load_whisper()), daemon=True).start()
+    # Load and warm up the voice now, so the first spoken reply isn't slow
+    # (speech recognition runs in the separate jarvis-whisper service)
+    threading.Thread(target=lambda: synthesize("Ready."), daemon=True).start()
 
     uvicorn.run(app, host="127.0.0.1", port=8000)

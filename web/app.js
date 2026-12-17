@@ -8,12 +8,13 @@ const statusEl = document.getElementById("status");
 const modelSel = document.getElementById("model");
 const micBtn = document.getElementById("mic");
 const voiceBtn = document.getElementById("voice");
+const muteBtn = document.getElementById("mute");
 
 const history = [];          // {role, content}
 let busy = false;
 let controller = null;       // aborts the current reply
 
-const STATUS = { idle: "Ready", listening: "Listening…", thinking: "Thinking…", speaking: "Replying…", talking: "Speaking…" };
+const STATUS = { idle: "Ready", listening: "Listening…", muted: "Mic muted", thinking: "Thinking…", speaking: "Replying…", talking: "Speaking…" };
 function setState(s) { Ring.setState(s === "talking" ? "speaking" : s); statusEl.textContent = STATUS[s]; }
 
 // ---------- spoken replies (off unless you turn them on; a question asked by mic is always answered aloud) ----------
@@ -30,8 +31,13 @@ voiceBtn.addEventListener("click", () => {
   showVoice();
 });
 showVoice();
+let revealAll = () => {};          // shows the whole current reply (after a stop, or when speech ends)
+
+// What to show when nothing is happening: in conversation mode JARVIS is listening (or muted).
+function restState() { return Voice.live ? (Voice.muted ? "muted" : "listening") : "idle"; }
 Voice.onIdle = () => {
-  if (!busy && !Voice.recording) { setState("idle"); sendBtn.textContent = "Send"; }
+  if (!busy) revealAll();
+  if (!busy) { setState(restState()); sendBtn.textContent = "Send"; }
 };
 
 function addMsg(kind, text = "") {
@@ -65,8 +71,8 @@ async function send(text, { spoken = false } = {}) {
   text = text.trim();
   if (!text || busy) return;
   Voice.stop();                     // a new question interrupts the old answer
-  const voice = speakOn || spoken ? Voice.speaker() : null;
-  if (voice) Voice.ensureAudio();
+  revealAll();
+
   busy = true;
   controller = new AbortController();
   sendBtn.textContent = "Stop";
@@ -80,15 +86,27 @@ async function send(text, { spoken = false } = {}) {
   tag.textContent = modelSel.selectedOptions[0]?.textContent || "";
   const bubble = document.createElement("div");
   wrap.append(tag, bubble);
-  let reply = "";
+  let reply = "", shown = 0;
+  // Spoken replies: each piece of text appears when its speech starts (text and voice together).
+  // Not spoken: the text appears as it arrives.
+  const render = (n) => {
+    shown = Math.max(shown, n);
+    Markdown.render(reply.slice(0, shown), bubble);
+    log.scrollTop = log.scrollHeight;
+  };
+  const voice = speakOn || spoken ? Voice.speaker(render) : null;
+  if (voice) Voice.ensureAudio();
+  revealAll = () => { render(reply.length); revealAll = () => {}; };
   try {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: history, model: modelSel.value || undefined }),
+      body: JSON.stringify({ messages: history, model: modelSel.value || undefined, spoken }),
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(await res.text());
+    const picked = res.headers.get("X-Jarvis-Model");
+    if (picked) tag.textContent = modelSel.value === "auto" ? `Auto → ${picked}` : picked;
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     for (;;) {
@@ -96,13 +114,12 @@ async function send(text, { spoken = false } = {}) {
       if (done) break;
       reply += dec.decode(value, { stream: true });
       if (reply) setState("speaking");
-      Markdown.render(reply, bubble);
-      log.scrollTop = log.scrollHeight;
-      voice?.update(reply);
+      if (voice) voice.update(reply); else render(reply.length);
     }
-    voice?.finish(reply);
+    if (voice) { voice.finish(reply); if (!Voice.playing) revealAll(); } else render(reply.length);
     history.push({ role: "assistant", content: reply });
   } catch (e) {
+    revealAll();
     if (e.name === "AbortError") {
       if (reply) history.push({ role: "assistant", content: reply });
       else { wrap.remove(); history.pop(); }
@@ -115,7 +132,7 @@ async function send(text, { spoken = false } = {}) {
     busy = false;
     controller = null;
     sendBtn.textContent = Voice.playing ? "Stop" : "Send";
-    setState(Voice.playing ? "talking" : "idle");
+    setState(Voice.playing ? "talking" : restState());
     input.focus();
   }
 }
@@ -125,6 +142,7 @@ form.addEventListener("submit", (e) => {
   if (busy || Voice.playing) {      // Send button acts as Stop (reply and voice)
     controller && controller.abort();
     Voice.stop();
+    revealAll();
     sendBtn.textContent = "Send";
     return;
   }
@@ -142,26 +160,56 @@ function autoGrow() { input.style.height = "auto"; input.style.height = input.sc
 input.addEventListener("input", autoGrow);
 input.focus();
 
-// ---------- mic: press, talk, pause; it sends what you said ----------
+// ---------- conversation mode: mic stays on; each pause sends what you said (like Gemini Live) ----------
+// Whisper sometimes "hears" these in background noise; they are never real questions.
+const NOISE_WORDS = /^(\[.*\]|\(.*\)|thank you\.?|thanks\.?|you\.?|bye\.?|okay\.?|\.+)$/i;
+let phraseQueue = Promise.resolve();
+
+function showLive() {
+  const live = Voice.live;
+  micBtn.classList.toggle("live", live);
+  micBtn.setAttribute("aria-label", live ? "End conversation" : "Start conversation");
+  micBtn.title = live ? "End conversation (mic off)" : "Start conversation: talk freely, JARVIS answers when you pause";
+  muteBtn.hidden = !live;
+  muteBtn.classList.toggle("on", Voice.muted);
+  muteBtn.setAttribute("aria-pressed", Voice.muted);
+  muteBtn.title = Voice.muted ? "Unmute mic" : "Mute mic";
+  if (!busy && !Voice.playing) setState(restState());
+}
+
+function interrupt() {             // you started talking: JARVIS stops and listens
+  Voice.stop();
+  revealAll();
+  if (controller) controller.abort();
+}
+
+async function heard(wav) {
+  setState("thinking");
+  try {
+    const text = (await Voice.transcribe(wav)).trim();
+    if (!text || NOISE_WORDS.test(text)) { if (!busy && !Voice.playing) setState(restState()); return; }
+    for (let i = 0; busy && i < 40; i++) await new Promise((r) => setTimeout(r, 50));   // let a stopped reply finish
+    await send(text, { spoken: true });
+  } catch (e) {
+    setState(restState());
+    addMsg("error", "Speech recognition failed: " + (e.message || e));
+  }
+}
+
 micBtn.addEventListener("click", async () => {
-  if (busy) return;
-  if (Voice.recording) { Voice.stopListening(); return; }   // second press = done talking
-  micBtn.classList.add("recording");
-  setState("listening");
-  const audio = await Voice.listen();
-  micBtn.classList.remove("recording");
-  if (!audio) {
-    setState("idle");
+  if (Voice.live) { Voice.stopLive(); showLive(); return; }
+  const ok = await Voice.startLive({
+    onSpeech: interrupt,
+    onPhrase: (wav) => { phraseQueue = phraseQueue.then(() => heard(wav)); },   // one at a time, in order
+  });
+  if (!ok) {
     addMsg("error", "Microphone blocked. Allow mic access (browser: the icon left of the address bar), or type your message.");
     return;
   }
-  setState("thinking");
-  try {
-    const text = await Voice.transcribe(audio);
-    if (text) send(text, { spoken: true });
-    else { setState("idle"); addMsg("error", "I didn't catch that. Try again, a little closer to the mic."); }
-  } catch (e) {
-    setState("idle");
-    addMsg("error", "Speech recognition failed: " + (e.message || e));
-  }
+  showLive();
+});
+
+muteBtn.addEventListener("click", () => {
+  Voice.setMuted(!Voice.muted);
+  showLive();
 });
