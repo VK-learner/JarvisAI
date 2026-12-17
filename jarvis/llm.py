@@ -33,6 +33,7 @@ async def stream_chat(
         "stream": True,
         "think": False,
         "keep_alive": "5m",
+        "options": {"num_ctx": int(os.environ.get("JARVIS_CTX", "2048"))},  # smaller KV cache so the model fits on the 8 GB GPU
     }
     try:
         async with httpx.AsyncClient(base_url=OLLAMA_URL, transport=transport, timeout=TIMEOUT) as client:

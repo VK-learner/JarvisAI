@@ -72,3 +72,14 @@ async def test_read_timeout_raises_brain_offline():
 
 def test_client_timeout_is_finite():
     assert llm.TIMEOUT.read is not None and llm.TIMEOUT.read <= 300
+
+
+async def test_payload_uses_small_context_to_fit_gpu():
+    seen = {}
+
+    def handler(req):
+        seen.update(json.loads(req.content))
+        return httpx.Response(200, text=ndjson({"message": {"content": ""}, "done": True}))
+
+    await collect(llm.stream_chat([{"role": "user", "content": "hi"}], transport=httpx.MockTransport(handler)))
+    assert seen["options"]["num_ctx"] == 2048
