@@ -1,9 +1,11 @@
 """JARVIS: local voice + text assistant. Run: python main.py, then open http://localhost:8000"""
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel
 
 from jarvis.llm import BrainOffline, stream_chat
@@ -11,14 +13,22 @@ from jarvis.stt import transcribe
 from jarvis.tts import synthesize
 
 WEB = Path(__file__).resolve().parent / "web"
+MAX_AUDIO_BYTES = 10 * 1024 * 1024  # ~10 min of mic audio
 OFFLINE_MSG = "Brain offline: start it with `sudo systemctl start ollama` (or `ollama serve`)."
 
 app = FastAPI(title="JARVIS")
+# Only answer requests addressed to this machine (blocks DNS-rebinding from web pages)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 app.mount("/static", StaticFiles(directory=WEB), name="static")
 
 
+class Message(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
 class ChatRequest(BaseModel):
-    messages: list[dict]
+    messages: list[Message]
 
 
 class TTSRequest(BaseModel):
@@ -32,9 +42,9 @@ def index():
 
 @app.post("/api/chat")
 async def chat(req: ChatRequest):
-    if not req.messages or not str(req.messages[-1].get("content", "")).strip():
+    if not req.messages or not req.messages[-1].content.strip():
         raise HTTPException(400, "Empty message")
-    tokens = stream_chat(req.messages)
+    tokens = stream_chat([m.model_dump() for m in req.messages])
     try:
         first = await anext(tokens, "")  # surface BrainOffline before the response starts
     except BrainOffline:
@@ -53,7 +63,10 @@ async def chat(req: ChatRequest):
 
 @app.post("/api/stt")
 def stt(audio: UploadFile = File(...)):
-    return {"text": transcribe(audio.file.read())}
+    data = audio.file.read(MAX_AUDIO_BYTES + 1)
+    if len(data) > MAX_AUDIO_BYTES:
+        raise HTTPException(413, "Recording too long")
+    return {"text": transcribe(data)}
 
 
 @app.post("/api/tts")
