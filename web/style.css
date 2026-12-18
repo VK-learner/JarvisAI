@@ -132,8 +132,10 @@ body:not(.empty) .hint { display: none; }
   margin: 0 auto;
   padding: .75rem 1rem 1.25rem;
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: .5rem;
+  position: relative;     /* the + menu opens above it */
 }
 
 textarea {
@@ -185,6 +187,141 @@ textarea::placeholder { color: var(--muted); }
   #ring, .stage { transition: none; }
 }
 
+/* ---------- + menu, attachments, voice message ---------- */
+#plus.on { color: var(--ice); border-color: var(--core); }
+.plus-menu {
+  position: absolute;
+  bottom: calc(100% - .5rem);
+  left: 1rem;
+  z-index: 5;
+  min-width: 13rem;
+  padding: .35rem;
+  background: var(--deep);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 10px 30px #0008;
+  display: grid;
+}
+.plus-menu[hidden] { display: none; }
+.plus-menu button {
+  display: flex; gap: .7rem; align-items: center;
+  padding: .55rem .8rem;
+  border: none; border-radius: 9px;
+  background: none; color: var(--text);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.plus-menu button:hover, .plus-menu button:focus-visible { background: var(--line); outline: none; }
+
+.chips { flex-basis: 100%; }
+.chips[hidden], .rec[hidden] { display: none; }
+.chip-row { display: flex; flex-wrap: wrap; gap: .4rem; }
+.msg.user .chip-row { margin-top: .45rem; }
+.chip {
+  display: inline-flex; align-items: center; gap: .4rem;
+  max-width: 16rem;
+  padding: .25rem .4rem .25rem .3rem;
+  background: var(--deep);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: .85rem;
+  white-space: nowrap;
+}
+.chip img { width: 34px; height: 34px; object-fit: cover; border-radius: 6px; }
+.chip-icon { font-size: 1.1rem; padding: 0 .15rem; }
+.chip-name { overflow: hidden; text-overflow: ellipsis; }
+.chip-x {
+  border: none; background: none; color: var(--muted);
+  width: 1.6rem; height: 1.6rem; border-radius: 50%; cursor: pointer; flex: none;
+}
+.chip-x:hover, .chip-x:focus-visible { color: #ffb4a8; background: var(--line); outline: none; }
+
+.chip-btn {
+  border: 1px solid var(--line);
+  background: var(--deep);
+  color: var(--text);
+  border-radius: 999px;
+  padding: .35rem .9rem;
+  font: 500 .9rem var(--font);
+  cursor: pointer;
+}
+.chip-btn:hover:not(:disabled) { border-color: var(--core); }
+.chip-btn.primary { background: var(--core); border-color: var(--core); color: var(--night); font-weight: 600; }
+.chip-btn:disabled { opacity: .5; cursor: default; }
+
+.rec {
+  flex: 1;
+  min-width: 0;
+  display: flex; align-items: center; gap: .6rem;
+  min-height: 46px;
+  padding: 0 .4rem 0 1rem;
+  background: var(--deep);
+  border: 1px solid #c4495a;
+  border-radius: 22px;
+}
+.rec-dot { width: .7rem; height: .7rem; border-radius: 50%; background: #ff5a6e; animation: blink 1s infinite; }
+.rec-label { flex: 1; color: var(--muted); font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#rec-time { font-variant-numeric: tabular-nums; }
+.composer.recording textarea { display: none; }
+@keyframes blink { 50% { opacity: .3; } }
+
+/* ---------- what JARVIS did, and Yes/No cards ---------- */
+.acts:empty { display: none; }
+.acts { display: grid; gap: .45rem; margin-top: .6rem; }
+.act { display: flex; gap: .5rem; align-items: baseline; font-size: .88rem; color: var(--muted); }
+.act-icon { width: 1rem; text-align: center; flex: none; }
+.act.ok .act-icon { color: #7ee2a8; }
+.act.bad { color: #ffb4a8; }
+.act.cancelled { font-style: italic; }
+.card {
+  border: 1px solid var(--core);
+  background: #0c2238;
+  border-radius: 12px;
+  padding: .7rem .9rem;
+  max-width: 40rem;
+}
+.card.danger { border-color: #e0a040; }
+.card p { margin: 0 0 .6rem; }
+.card-btns { display: flex; gap: .5rem; justify-content: flex-end; }
+.card.danger .chip-btn.primary { background: #e0a040; border-color: #e0a040; }
+.card-preview {
+  max-height: 12rem; overflow: auto;
+  margin: 0 0 .6rem; padding: .5rem .7rem;
+  background: var(--night); border: 1px solid var(--line); border-radius: 8px;
+  font-size: .82rem; white-space: pre-wrap;
+}
+
+/* ---------- folder picker ---------- */
+.folders {
+  width: min(34rem, 94vw);
+  max-height: 86vh;
+  padding: 1.1rem 1.2rem;
+  background: var(--deep);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+.folders::backdrop { background: #000a; }
+.folders h2 { margin: 0 0 .3rem; font-size: 1.1rem; color: var(--ice); }
+.folders h3 { margin: 1rem 0 .4rem; font-size: .95rem; }
+.small { color: var(--muted); font-size: .85rem; margin: 0 0 .6rem; }
+.folder-list, .browse-list { list-style: none; margin: 0; padding: 0; }
+.folder-list li { display: flex; gap: .4rem; align-items: center; padding: .3rem 0; }
+.folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browse-bar { display: flex; gap: .6rem; align-items: center; margin-bottom: .4rem; }
+.browse-path { font-family: ui-monospace, monospace; font-size: .85rem; overflow-wrap: anywhere; }
+.browse-list { max-height: 14rem; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+.browse-item {
+  width: 100%; text-align: left;
+  padding: .45rem .7rem;
+  border: none; background: none; color: var(--text);
+  font: inherit; cursor: pointer;
+}
+.browse-item:hover, .browse-item:focus-visible { background: var(--line); outline: none; }
+.browse-list .small { padding: .5rem .7rem; margin: 0; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
+
+@media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+
 /* compact chat box (floating widget, ~420 px wide) */
 @media (max-width: 520px) {
   body.empty #ring { width: 150px; height: 150px; }
@@ -197,6 +334,10 @@ textarea::placeholder { color: var(--muted); }
   .msg.user { max-width: 85%; }
   .composer { flex-wrap: wrap; }
   .composer textarea { flex-basis: 100%; }          /* message on its own row, controls below */
+  .composer .rec { flex-basis: 100%; }
+  .composer .chips { order: -2; }
+  .composer textarea, .composer .rec { order: -1; }   /* + sits with the other buttons, below the box */
+  .plus-menu { left: .6rem; }
   .composer .model { margin-right: auto; }
   .model { max-width: 9rem; font-size: .78rem; padding: 0 1.3rem 0 .4rem; background-position: right .4rem center; }
 }

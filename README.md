@@ -7,8 +7,12 @@ voice ("George"). It lives as a small floating icon on the desktop and starts by
 - **Brains:** Claude (Haiku, Sonnet, Opus) through the Claude Code CLI, and Gemini through the Antigravity CLI.
   No API keys: each CLI uses its own saved login (your Claude plan, your Google AI Pro plan).
 - **Ears and voice:** offline, on the Jetson's GPU (Whisper for speech recognition, Kokoro for the voice).
-- **Chat only:** JARVIS has no tools. It cannot run commands, read or change files, or browse (Gemini may
-  search the web). It explains how to do things; you run them.
+- **Attachments:** the **+** button adds pictures, files (PDF, code, logs, text) or a voice message, and
+  chooses folders JARVIS may work in.
+- **Your files and device:** inside the folders you chose, JARVIS can list, search and read files, and (after
+  you press **Yes** on a card) rename, move, copy, delete (to the Trash) and write them. It can show device
+  info (temperatures, memory, disk, GPU) and check for and start system updates. The AIs never run anything
+  themselves: they ask JARVIS's server for an action, and the server checks it (see Safety).
 
 ## Using it
 
@@ -18,6 +22,7 @@ voice ("George"). It lives as a small floating icon on the desktop and starts by
 
 | Control | What it does |
 |---|---|
+| **+** | **Image** / **File**: attach from the computer you're using (Windows or the Jetson; also paste or drop a picture). **Folder**: choose folders on the Jetson JARVIS may work in. **Voice message**: record; the words appear in the box and you press Send |
 | Model picker | **Auto** (default) picks per question; or choose Claude Haiku / Sonnet / Opus, Gemini 4 (fast / normal / deep) |
 | Mic | Conversation mode: the mic stays on; each pause sends what you said and JARVIS answers aloud. Talk over JARVIS to interrupt it. Press again to end |
 | Mute | (appears in conversation mode) mic off without ending the conversation |
@@ -33,6 +38,20 @@ voice ("George"). It lives as a small floating icon on the desktop and starts by
 | normal technical question | Claude Sonnet |
 | "design", "in depth", "compare"…, or a long paste | Claude Opus |
 | "latest", "news", "CVE", a year… (needs recent info) | Gemini (can search the web) |
+
+### Files, device info and updates
+
+1. Press **+ → Folder**, open a folder (e.g. Pictures) and press **Allow this folder**. Remove folders in the same
+   window.
+2. Ask in plain words: "what's in Pictures?", "find my screenshots from last week", "delete old.png",
+   "rename notes.txt to todo.txt", "how hot is the Jetson?", "how much disk is free?", "update the system".
+3. Looking (list, search, read, device info, check updates) happens straight away; you see a ✓ line for each.
+4. Every change shows a card: **Yes** does it, **No** cancels. Delete moves to the Trash (restore it from the
+   Files app). Writing over a file puts the old copy in the Trash.
+5. **System update** opens a terminal on the Jetson's screen running `sudo apt update && sudo apt upgrade`;
+   type your password there. It only works when you are at the Jetson (refused from other devices).
+
+Pictures and PDFs need Claude: with Gemini chosen, a message with one is answered by Claude Sonnet.
 
 When an answer is spoken, each sentence appears on screen as it is said. Code blocks appear at once and are
 not read out ("The code is on screen").
@@ -61,15 +80,20 @@ header; see `jarvis/tailnet.py`). Port 8000 is for the Jetson itself and refuses
             /                     |                         \
    jarvis/llm.py           jarvis/stt.py                jarvis/tts.py
    claude / agy CLIs      jarvis-whisper.service       jarvis-voice.service
-   (chat only, no tools)  whisper.cpp small.en, GPU    Kokoro "George", PyTorch GPU
+   (no tools of their own) whisper.cpp small.en, GPU   Kokoro "George", PyTorch GPU
+   jarvis/actions.py -> files.py (chosen folders), device.py (info, updates)
                           (private Unix socket)        (private Unix socket)
                           (falls back to CPU)          (falls back to CPU)
 ```
 
 | Path | What it is |
 |---|---|
-| `main.py` | Web server: page, `/api/chat` (streams the reply), `/api/models`, `/api/stt`, `/api/tts` |
-| `jarvis/llm.py` | Runs the Claude / Gemini CLIs with no tools; `SYSTEM_PROMPT`; `pick_model` (Auto) |
+| `main.py` | Web server: page, `/api/chat` (streams the reply and action events), `/api/action` (Yes/No), `/api/folders`, `/api/browse`, `/api/models`, `/api/stt`, `/api/tts` |
+| `jarvis/llm.py` | Runs the Claude / Gemini CLIs with no tools; `SYSTEM_PROMPT`; `pick_model` (Auto); pictures/PDFs to Claude |
+| `jarvis/actions.py` | The action list the AI may ask for, the tag filter, Yes/No cards |
+| `jarvis/files.py` | File actions, only inside the chosen folders (`~/.config/jarvis/folders.json`) |
+| `jarvis/device.py` | Device info, waiting updates, opening the update terminal |
+| `jarvis/attach.py` | Checks attachments (pictures, PDFs, text files) |
 | `jarvis/stt.py` | Speech to text: GPU service first, faster-whisper on the CPU as fallback |
 | `jarvis/tts.py` | Text to speech: GPU service first, kokoro-onnx on the CPU as fallback |
 | `jarvis/voice_gpu.py` | The GPU voice service (runs from `~/src/jarvis-voice-gpu`) |
@@ -84,6 +108,11 @@ header; see `jarvis/tailnet.py`). Port 8000 is for the Jetson itself and refuses
 - The server listens on 127.0.0.1 only. Port 8000 (this Jetson) accepts only `localhost` host names; port 8001
   (Tailscale Serve only) always requires the owner's Tailscale account. POSTs from other websites are refused
   (Origin check).
+- File and device actions: the AI only writes a request tag; JARVIS's server runs it. Paths must be inside a
+  chosen folder after following links; hidden files (`.ssh`, `.config`...) are never touched; a chosen folder
+  itself can't be moved or deleted. Every change needs **Yes** on its card (cards work once, expire after
+  30 min). Delete = Trash. The system update needs your sudo password in a terminal on the Jetson. Note:
+  anyone who can use JARVIS (this Jetson, or your Tailscale account) can approve changes in the chosen folders.
 - Claude runs with `--tools ""`, no MCP servers, no settings, no slash commands; the conversation is sent as a
   labelled transcript on stdin.
 - Gemini (Antigravity) runs sandboxed with every tool denied except web search; the prompt goes on stdin.
@@ -118,6 +147,9 @@ Tests: `.venv/bin/pytest -q`
 | Voice slow, or gaps between sentences | `systemctl --user status jarvis-voice` (GPU); log: `journalctl --user -u jarvis-voice -n 30` |
 | No sound | Settings → Sound: output = USB headset. Test: `paplay /usr/share/sounds/freedesktop/stereo/audio-channel-front-center.oga` |
 | Icon missing | open **JARVIS** from the app menu, or `/usr/bin/python3 ~/VK/JARVIS/desktop/jarvis_widget.py &` |
+| JARVIS says a file is "outside your chosen folders" | **+ → Folder** and allow that folder. List: `cat ~/.config/jarvis/folders.json` |
+| Deleted something by mistake | Files app → Trash → Restore (or `gio trash --list`) |
+| Update terminal doesn't open | run it yourself: `sudo apt update && sudo apt upgrade` |
 | Server log | `journalctl --user -u jarvis -n 50 --no-pager` |
 
 Settings (add `Environment=NAME=value` to `~/.config/systemd/user/jarvis.service`, then

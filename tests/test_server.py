@@ -93,6 +93,8 @@ async def test_stream_stops_and_closes_brain_when_client_disconnects(monkeypatch
     monkeypatch.setattr(main, "stream_chat", endless)
 
     class GoneRequest:
+        scope = {"server": ("127.0.0.1", 8000)}
+
         async def is_disconnected(self):
             return True
 
@@ -248,3 +250,120 @@ def test_tailnet_port_refused_when_tailscale_is_off(monkeypatch):
 
 def test_localhost_still_needs_no_login(client, tailnet):
     assert client.get("/").status_code == 200
+
+
+# ---------- actions, folders, attachments ----------
+import json as _json
+
+from jarvis import actions, files
+
+
+def lines(text):
+    """Split a chat stream into (visible text, page events)."""
+    shown, events = [], []
+    for part in text.split("\x1e"):
+        if part.startswith("{"):
+            head, _, rest = part.partition("\n")
+            events.append(_json.loads(head))
+            shown.append(rest)
+        else:
+            shown.append(part)
+    return "".join(shown), events
+
+
+@pytest.fixture
+def pics(tmp_path, monkeypatch):
+    h = tmp_path / "home"
+    (h / "Pictures").mkdir(parents=True)
+    (h / "Pictures" / "cat.jpg").write_bytes(b"x")
+    monkeypatch.setattr(files, "HOME", h)
+    monkeypatch.setattr(files, "BROWSE_ROOTS", [h])
+    monkeypatch.setattr(files, "CONFIG_DIR", tmp_path / "config")
+    files.add_folder(str(h / "Pictures"))
+    return h / "Pictures"
+
+
+def scripted(monkeypatch, *replies):
+    """The AI answers each round with the next reply; records what it was sent."""
+    sent = []
+
+    async def fake(messages, model_id=None):
+        sent.append(messages)
+        yield replies[len(sent) - 1]
+
+    monkeypatch.setattr(main, "stream_chat", fake)
+    return sent
+
+
+def test_look_action_runs_and_ai_answers_with_the_result(client, monkeypatch, pics):
+    sent = scripted(monkeypatch, f'Looking.<action>{{"do": "list", "path": "{pics}"}}</action>', "You have cat.jpg.")
+    r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "what's in Pictures?"}]})
+    shown, events = lines(r.text)
+    assert "<action>" not in shown and "Looking." in shown and "You have cat.jpg." in shown
+    assert events[0]["type"] == "status" and events[0]["ok"]
+    assert "cat.jpg" in sent[1][-1]["content"] and "not typed by VK" in sent[1][-1]["content"]
+
+
+def test_change_action_needs_yes_before_it_runs(client, monkeypatch, pics):
+    scripted(monkeypatch, f'Shall I?<action>{{"do": "rename", "path": "{pics}/cat.jpg", "new_name": "kitty.jpg"}}</action>')
+    _, events = lines(client.post("/api/chat", json={"messages": [{"role": "user", "content": "rename it"}]}).text)
+    card = next(e for e in events if e["type"] == "confirm")
+    assert (pics / "cat.jpg").exists()                         # nothing happened yet
+    r = client.post("/api/action", json={"token": card["token"], "approve": True})
+    assert r.json()["ok"] and (pics / "kitty.jpg").exists()
+    assert client.post("/api/action", json={"token": card["token"], "approve": True}).status_code == 410
+
+
+def test_no_cancels_the_change(client, monkeypatch, pics):
+    scripted(monkeypatch, f'<action>{{"do": "delete", "path": "{pics}/cat.jpg"}}</action>')
+    _, events = lines(client.post("/api/chat", json={"messages": [{"role": "user", "content": "delete"}]}).text)
+    card = next(e for e in events if e["type"] == "confirm")
+    assert card["danger"]
+    assert "Cancelled" in client.post("/api/action", json={"token": card["token"], "approve": False}).json()["text"]
+    assert (pics / "cat.jpg").exists()
+
+
+def test_change_outside_chosen_folders_gets_no_card(client, monkeypatch, pics, tmp_path):
+    scripted(monkeypatch, f'<action>{{"do": "delete", "path": "{tmp_path}/config/folders.json"}}</action>')
+    _, events = lines(client.post("/api/chat", json={"messages": [{"role": "user", "content": "x"}]}).text)
+    assert not any(e["type"] == "confirm" for e in events)
+    assert events[0]["ok"] is False
+
+
+def test_system_update_refused_from_another_device(monkeypatch):
+    monkeypatch.setattr(main, "TAILNET_HOST", "jetson.tail.ts.net")
+    monkeypatch.setattr(main, "TAILNET_USERS", {"vk@example.com"})
+    scripted(monkeypatch, '<action>{"do": "system_update"}</action>', "Run it at the Jetson.")
+    remote = TestClient(main.app, base_url="https://jetson.tail.ts.net")
+    # TestClient reports server port 443; pretend it is the Tailscale door
+    monkeypatch.setattr(main, "remote", lambda request: True)
+    monkeypatch.setattr(main, "TAILNET_PORT", 443)
+    r = remote.post("/api/chat", json={"messages": [{"role": "user", "content": "update"}]},
+                    headers={"tailscale-user-login": "vk@example.com"})
+    _, events = lines(r.text)
+    assert not any(e["type"] == "confirm" for e in events)
+    assert "only from the Jetson" in events[0]["text"]
+
+
+def test_folders_api_adds_lists_and_removes(client, pics):
+    new = pics.parent / "Documents"
+    new.mkdir()
+    assert client.post("/api/folders", json={"path": str(new)}).status_code == 200
+    assert str(new) in [f["path"] for f in client.get("/api/folders").json()["folders"]]
+    client.post("/api/folders/remove", json={"path": str(new)})
+    assert str(new) not in [f["path"] for f in client.get("/api/folders").json()["folders"]]
+    assert client.post("/api/folders", json={"path": "/etc"}).status_code == 400
+
+
+def test_attachment_reaches_the_ai_and_pictures_switch_gemini_to_claude(client):
+    import base64
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 20).decode()
+    msg = {"role": "user", "content": "", "attachments": [{"name": "a.png", "type": "image/png", "data": png}]}
+    assert client.post("/api/chat", json={"messages": [msg], "model": "gemini"}).status_code == 200
+    assert seen_models[-1] == "claude-sonnet"
+
+
+def test_bad_attachment_is_refused_with_reason(client):
+    msg = {"role": "user", "content": "hi", "attachments": [{"name": "x.exe", "type": "", "data": "TVoAAA=="}]}
+    r = client.post("/api/chat", json={"messages": [msg]})
+    assert r.status_code == 400 and "x.exe" in r.text

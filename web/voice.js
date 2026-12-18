@@ -263,6 +263,45 @@ const Voice = (() => {
 
   function setMuted(m) { if (live) live.setMuted(m); }
 
+  // ---------- voice message (+ > Voice message): record until Stop, then one WAV for the text box ----------
+  // Returns null if the mic is blocked. onLevel(level, ms) runs as it records; onMax() when the time limit is hit.
+  async function record({ onLevel, onMax, maxMs = 300000 } = {}) {
+    ensureAudio();
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch (e) {
+      return null;
+    }
+    const source = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(2048, 1, 1);
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+    const rate = ctx.sampleRate, chunks = [];
+    let ms = 0;
+    proc.onaudioprocess = (e) => {
+      const data = new Float32Array(e.inputBuffer.getChannelData(0));
+      chunks.push(data);
+      ms += (data.length / rate) * 1000;
+      let sum = 0;
+      for (const v of data) sum += v * v;
+      const level = Math.sqrt(sum / data.length);
+      Ring.setLevel(level * 5);
+      onLevel && onLevel(level, ms);
+      if (ms >= maxMs && onMax) { const f = onMax; onMax = null; f(); }
+    };
+    source.connect(proc);
+    proc.connect(mute);
+    mute.connect(ctx.destination);
+    const end = () => {
+      proc.onaudioprocess = null;
+      source.disconnect(); proc.disconnect(); mute.disconnect();
+      stream.getTracks().forEach((t) => t.stop());
+      Ring.setLevel(0);
+    };
+    return { stop() { end(); return toWav(chunks, rate); }, cancel: end };
+  }
+
   // Float32 chunks at the sound card's rate -> mono 16-bit WAV at 16 kHz (what Whisper uses).
   function toWav(chunks, rate) {
     const total = chunks.reduce((n, c) => n + c.length, 0);
@@ -299,7 +338,7 @@ const Voice = (() => {
   }
 
   return {
-    ensureAudio, speaker, stop, startLive, stopLive, setMuted, transcribe, toWav,
+    ensureAudio, speaker, stop, startLive, stopLive, setMuted, transcribe, toWav, record,
     get playing() { return playing; },
     get live() { return !!live; },
     get muted() { return !!live && live.muted; },

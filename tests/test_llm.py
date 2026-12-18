@@ -50,7 +50,9 @@ async def test_missing_cli_raises_brain_offline():
 async def test_prompt_is_sent_on_stdin():
     script = "import sys, json; t = sys.stdin.read(); print(json.dumps({'type': 'stream_event', 'event': {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': t}}}))"
     tokens = await collect(llm.stream_chat([{"role": "user", "content": "ping"}], cmd=[sys.executable, "-c", script]))
-    assert "".join(tokens) == llm.build_prompt([{"role": "user", "content": "ping"}])
+    sent = json.loads("".join(tokens))
+    assert sent["type"] == "user"
+    assert sent["message"]["content"][-1] == {"type": "text", "text": llm.build_prompt([{"role": "user", "content": "ping"}])}
 
 
 def test_prompt_never_starts_with_slash_so_it_cannot_run_cli_commands():

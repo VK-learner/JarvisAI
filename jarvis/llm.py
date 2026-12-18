@@ -1,9 +1,12 @@
 """Asks Claude or Gemini, through their CLIs you are logged into, and streams JARVIS's reply.
 
 No API keys: each CLI uses its own saved login (Claude Code: your Claude plan; Antigravity CLI `agy`:
-your Google AI Pro plan). Both run chat-only: Claude gets no tools or MCP servers; Antigravity gets
-deny rules for every tool (files, URLs, commands, MCP) and runs headless and sandboxed; only its Google
-web search stays. Prompts go on stdin, never on the command line. JARVIS cannot run commands or read files.
+your Google AI Pro plan). The AIs themselves get no tools: Claude gets no tools or MCP servers;
+Antigravity gets deny rules for every tool (files, URLs, commands, MCP) and runs headless and sandboxed;
+only its Google web search stays. Prompts go on stdin, never on the command line.
+
+To look at or change VK's files and device, the AI writes JARVIS action tags in its reply; JARVIS's own
+server checks and runs them (see actions.py), asking VK first for every change.
 """
 import asyncio
 import json
@@ -15,6 +18,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncIterator
 
+from . import actions
+from .attach import as_text, block
+
 LOCAL_BIN = Path.home() / ".local/bin"
 CLAUDE_BIN = os.environ.get("JARVIS_CLAUDE") or shutil.which("claude") or str(LOCAL_BIN / "claude")
 AGY_BIN = os.environ.get("JARVIS_AGY") or shutil.which("agy") or str(LOCAL_BIN / "agy")
@@ -24,9 +30,9 @@ AGY_SETTINGS = json.dumps({"permissions": {"deny": [
     "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)", "command(*)", "mcp(*)",
 ]}})
 AGY_RULES = (
-    "[JARVIS chat: answer in text only. Do not run commands, edit files or use the browser; you may search "
-    "the web for recent facts. If asked to do something on the user's machine, explain how they can do it "
-    "themselves. Do not mention plans or tasks.]"
+    "[JARVIS chat: answer in text only. Do not run commands, edit files or use the browser yourself; you may "
+    "search the web for recent facts. To look at or change VK's files or device, write JARVIS action tags as "
+    "the instructions describe. Do not mention plans or tasks.]"
 )
 
 SYSTEM_PROMPT = (
@@ -41,10 +47,11 @@ SYSTEM_PROMPT = (
     "command or piece of code, numbered steps for procedures, short paragraphs; avoid tables. "
     "Explain what each important command does, and warn when a command is destructive or needs sudo. "
     "Keep simple questions short; give full detail when the question needs it. No emojis. "
-    "You are a chat assistant only: you cannot run commands, browse, or change files. "
-    "If you are unsure about something recent (versions, CVEs, releases), say so."
+    "You cannot run shell commands or browse yourself. "
+    "If you are unsure about something recent (versions, CVEs, releases), say so.\n\n" + actions.PROMPT
 )
 MAX_HISTORY = 20          # messages of past conversation sent with each question
+MEDIA_MESSAGES = 3        # pictures/PDFs are sent again only from the last 3 messages that had them
 REPLY_TIMEOUT = 300       # seconds with no output before giving up
 
 
@@ -127,6 +134,7 @@ def claude_command(name: str) -> list[str]:
         "--setting-sources", "",       # ignore your Claude Code settings/permissions
         "--disable-slash-commands",
         "--no-session-persistence",    # don't fill your Claude history with JARVIS chats
+        "--input-format", "stream-json",   # one JSON message on stdin: text plus any pictures/PDFs
         "--output-format", "stream-json", "--include-partial-messages", "--verbose",
     ]
 
@@ -144,7 +152,7 @@ def agy_command(name: str) -> list[str]:
 
 def agy_stdin(messages: list[dict]) -> str:
     """One stream-json "user" event: JARVIS rules + recent transcript."""
-    content = f"{AGY_RULES}\n\n{build_prompt(messages)}"
+    content = f"{AGY_RULES}\n\n{actions.PROMPT}\n\n{build_prompt(messages)}"
     return json.dumps({"event": "user", "message": {"content": content}}) + "\n"
 
 
@@ -169,10 +177,32 @@ def build_prompt(messages: list[dict]) -> str:
     parts = []
     if past:
         parts.append("Conversation so far:")
-        parts += [f"{'User' if m['role'] == 'user' else 'JARVIS'}: {m['content']}" for m in past]
+        parts += [_line(m) for m in past]
         parts.append("")
-    parts.append(f"User: {latest['content']}")
+    parts.append(_line(latest))
     return "\n".join(parts)
+
+
+def _line(m: dict) -> str:
+    who = "User" if m["role"] == "user" else "JARVIS"
+    extra = "".join("\n" + as_text(i) for i in m.get("items") or [])
+    return f"{who}: {m['content']}{extra}"
+
+
+def has_media(messages: list[dict]) -> bool:
+    return any(i.media for m in messages[-MAX_HISTORY:] for i in m.get("items") or [])
+
+
+def claude_stdin(messages: list[dict]) -> str:
+    """One stream-json user message: recent pictures/PDFs (each labelled), then the transcript."""
+    content = []
+    with_media = [m for m in messages[-MAX_HISTORY:] if any(i.media for i in m.get("items") or [])]
+    for m in with_media[-MEDIA_MESSAGES:]:
+        for i in m["items"]:
+            if i.media:
+                content += [{"type": "text", "text": f"[{i.name}]"}, block(i)]
+    content.append({"type": "text", "text": build_prompt(messages)})
+    return json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
 
 
 def _parse_claude(msg: dict) -> tuple[str | None, str | None]:
@@ -210,7 +240,7 @@ async def stream_chat(messages: list[dict], model_id: str | None = None, cmd: li
         model = get_model(pick_model(messages))
     who = NAME[model.provider]
     if model.provider == "claude":
-        cmd, cwd, parse, stdin_text = cmd or claude_command(model.name), tempfile.gettempdir(), _parse_claude, build_prompt(messages)
+        cmd, cwd, parse, stdin_text = cmd or claude_command(model.name), tempfile.gettempdir(), _parse_claude, claude_stdin(messages)
     else:
         cmd, cwd, parse, stdin_text = cmd or agy_command(model.name), agy_workspace(), _parse_agy, agy_stdin(messages)
 

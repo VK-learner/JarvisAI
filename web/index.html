@@ -13,10 +13,28 @@
   </header>
 
   <main id="log" class="log" aria-live="polite">
-    <p class="hint">Ask about coding, networking, cybersecurity and ethical hacking, or Linux and Ubuntu. Type, or press the mic to start a conversation.</p>
+    <p class="hint">Ask about coding, networking, cybersecurity and ethical hacking, or Linux and Ubuntu. Type, or press the mic to start a conversation. Press + to attach pictures and files, record a voice message, or choose a folder JARVIS may work in.</p>
   </main>
 
   <form id="composer" class="composer" autocomplete="off">
+    <div id="chips" class="chips" hidden></div>
+    <div id="rec" class="rec" hidden>
+      <span class="rec-dot" aria-hidden="true"></span><span id="rec-time">0:00</span>
+      <span class="rec-label">Recording voice message…</span>
+      <button type="button" id="rec-cancel" class="chip-btn">Cancel</button>
+      <button type="button" id="rec-stop" class="chip-btn primary">Done</button>
+    </div>
+    <button type="button" id="plus" class="icon-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Add" title="Add pictures, files, a folder or a voice message">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
+    </button>
+    <div id="plus-menu" class="plus-menu" role="menu" hidden>
+      <button type="button" role="menuitem" data-add="image"><span aria-hidden="true">🖼</span> Image</button>
+      <button type="button" role="menuitem" data-add="file"><span aria-hidden="true">📄</span> File</button>
+      <button type="button" role="menuitem" data-add="folder"><span aria-hidden="true">📁</span> Folder</button>
+      <button type="button" role="menuitem" data-add="voice"><span aria-hidden="true">🎙</span> Voice message</button>
+    </div>
+    <input type="file" id="pick-image" accept="image/*" multiple hidden>
+    <input type="file" id="pick-file" multiple hidden>
     <textarea id="input" rows="1" placeholder="Ask JARVIS…" aria-label="Message JARVIS"></textarea>
     <select id="model" class="model" aria-label="AI model" title="Choose the AI that answers"></select>
     <button type="button" id="mic" class="icon-btn" aria-label="Start conversation" title="Start conversation: talk freely, JARVIS answers when you pause">
@@ -30,6 +48,22 @@
     </button>
     <button type="submit" id="send" class="send">Send</button>
   </form>
+
+  <dialog id="folders" class="folders" aria-labelledby="folders-title">
+    <h2 id="folders-title">Folders JARVIS may work in</h2>
+    <p class="small">JARVIS can look in these folders. It asks you before any change, and deleted files go to the Trash. Hidden files are never touched.</p>
+    <ul id="folder-list" class="folder-list"></ul>
+    <h3>Add a folder (on the Jetson)</h3>
+    <div class="browse-bar">
+      <button type="button" id="browse-up" class="chip-btn" aria-label="Up one folder">↑ Up</button>
+      <span id="browse-path" class="browse-path"></span>
+    </div>
+    <ul id="browse-list" class="browse-list"></ul>
+    <div class="dialog-actions">
+      <button type="button" id="folders-close" class="chip-btn">Close</button>
+      <button type="button" id="folder-add" class="chip-btn primary">Allow this folder</button>
+    </div>
+  </dialog>
 
   <script src="/static/ring.js"></script>
   <script src="/static/markdown.js"></script>
