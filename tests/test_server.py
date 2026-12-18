@@ -367,3 +367,33 @@ def test_bad_attachment_is_refused_with_reason(client):
     msg = {"role": "user", "content": "hi", "attachments": [{"name": "x.exe", "type": "", "data": "TVoAAA=="}]}
     r = client.post("/api/chat", json={"messages": [msg]})
     assert r.status_code == 400 and "x.exe" in r.text
+
+
+def test_write_card_shows_all_of_the_text(client, monkeypatch, pics):
+    long = "line\n" * 3000
+    scripted(monkeypatch, _json.dumps(long).join(['<action>{"do": "write", "path": "' + str(pics) + '/n.txt", "content": ', '}</action>']))
+    _, events = lines(client.post("/api/chat", json={"messages": [{"role": "user", "content": "write"}]}).text)
+    card = next(e for e in events if e["type"] == "confirm")
+    assert card["preview"] == long
+
+
+def test_file_contents_never_go_to_gemini(client, monkeypatch, pics):
+    used = []
+
+    async def fake(messages, model_id=None):
+        used.append(model_id)
+        yield f'<action>{{"do": "list", "path": "{pics}"}}</action>' if len(used) == 1 else "done"
+
+    monkeypatch.setattr(main, "stream_chat", fake)
+    client.post("/api/chat", json={"messages": [{"role": "user", "content": "x"}], "model": "gemini"})
+    assert used == ["gemini", "claude-sonnet"]          # the results round goes to Claude
+    used.clear()
+    history = [{"role": "user", "content": "x"},
+               {"role": "assistant", "content": "ok\n[JARVIS action] [Read ~/a.txt]\nsecret"},
+               {"role": "user", "content": "now search the web"}]
+    client.post("/api/chat", json={"messages": history, "model": "gemini"})
+    assert used[0] == "claude-sonnet"
+    used.clear()
+    text = {"role": "user", "content": "x", "attachments": [{"name": "a.txt", "type": "text/plain", "data": "aGk="}]}
+    client.post("/api/chat", json={"messages": [text], "model": "gemini"})
+    assert used[0] == "claude-sonnet"

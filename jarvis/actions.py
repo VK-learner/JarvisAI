@@ -134,6 +134,7 @@ def describe(a: dict) -> str:
     """One line for a card or status, e.g. 'Delete ~/Pictures/a.png (moves to the Trash)'."""
     n = files.nice
     p = lambda k: n(files.Path(a[k]).expanduser()) if a.get(k) else ""   # noqa: E731
+    link = " (a link: only the link itself)" if a["do"] in ("rename", "move", "delete") and is_link(a) else ""
     return {
         "device_info": lambda: "Checked device info",
         "check_updates": lambda: "Checked for updates",
@@ -142,33 +143,37 @@ def describe(a: dict) -> str:
         "find": lambda: f"Searched {p('folder')} for {a.get('name')!r}",
         "read": lambda: f"Read {p('path')}",
         "make_folder": lambda: f"Create folder {p('path')}",
-        "rename": lambda: f"Rename {p('path')} to {a.get('new_name')}",
-        "move": lambda: f"Move {p('path')} into {p('to')}",
+        "rename": lambda: f"Rename {p('path')}{link} to {a.get('new_name')}",
+        "move": lambda: f"Move {p('path')}{link} into {p('to')}",
         "copy": lambda: f"Copy {p('path')} into {p('to')}",
-        "delete": lambda: f"Delete {p('path')} (moves to the Trash)",
+        "delete": lambda: f"Delete {p('path')}{link} (moves to the Trash)",
         "write": lambda: f"Write {p('path')} ({len(a.get('content', ''))} characters)",
         "system_update": lambda: "Update the system (apt update + upgrade) in a terminal on the Jetson",
     }[a["do"]]()
 
 
-def precheck(a: dict) -> None:
-    """Refuse a change before showing its card if it can't work anyway (wrong folder, missing file...)."""
-    d = a["do"]
+def precheck(a: dict) -> dict:
+    """Check a change before its card is shown (refuses wrong folder, missing file...), and return it with
+    the exact paths it will act on, so the card shows the real target (never a link's disguise)."""
+    d, a = a["do"], dict(a)
     if d == "make_folder":
-        files.check(a["path"], exists=False)
-    elif d == "rename":
-        files.check(a["path"], not_root=True)
+        a["path"] = str(files.check(a["path"], exists=False))
+    elif d in ("rename", "delete"):
+        a["path"] = str(files.check(a["path"], not_root=True, follow=False))
     elif d in ("move", "copy"):
-        files.check(a["path"], not_root=(d == "move"))
-        files.check(a["to"])
-    elif d == "delete":
-        files.check(a["path"], not_root=True)
+        a["path"] = str(files.check(a["path"], not_root=True, follow=(d == "copy")))
+        a["to"] = str(files.check(a["to"]))
     elif d == "write":
         p = files.Path(a["path"].strip()).expanduser()
-        if p.exists():
-            files.check(a["path"], not_root=True)
+        if p.exists() or p.is_symlink():
+            a["path"] = str(files.check(a["path"], not_root=True))
         else:
-            files.check(a["path"], exists=False)
+            a["path"] = str(files.check(a["path"], exists=False))
+    return a
+
+
+def is_link(a: dict) -> bool:
+    return bool(a.get("path")) and files.Path(a["path"]).is_symlink()
 
 
 def run(a: dict) -> str:

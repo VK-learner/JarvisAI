@@ -24,6 +24,8 @@ MAX_AUDIO_BYTES = 10 * 1024 * 1024  # ~10 min of mic audio
 MAX_TTS_CHARS = 1000                # the page sends one sentence at a time
 MAX_UPLOAD = 60 * 1024 * 1024       # all attachments in one request (base64)
 MAX_ROUNDS = 5                      # look-action rounds per question (list, then read, then answer...)
+ACTION_TAG = "[JARVIS action]"      # starts every action note kept in the chat history
+SAFE_MODEL = "claude-sonnet"        # no web access: gets file contents and action results (never Gemini)
 
 app = FastAPI(title="JARVIS")
 app.mount("/static", StaticFiles(directory=WEB), name="static")
@@ -132,8 +134,11 @@ async def chat(req: ChatRequest, request: Request):
     model_id = req.model or DEFAULT_MODEL
     if model_id == "auto":
         model_id = pick_model(messages, spoken=req.spoken)
-    if has_media(messages) and get_model(model_id).provider != "claude":
-        model_id = "claude-sonnet"       # Gemini (through Antigravity) can't see pictures or PDFs here
+    # Gemini can search the web, so a file's text could trick it into searching with your data in the query.
+    # Anything holding file contents (attachments, earlier action results) goes to Claude, which has no web.
+    tainted = any(m["items"] for m in messages) or any(ACTION_TAG in m["content"] for m in messages)
+    if (tainted or has_media(messages)) and get_model(model_id).provider != "claude":
+        model_id = SAFE_MODEL
     model = get_model(model_id)
     who = NAME[model.provider]
     # Tell the AI where it may work (and where VK is), so it doesn't guess paths
@@ -153,7 +158,7 @@ async def chat(req: ChatRequest, request: Request):
     is_remote = remote(request)
 
     async def body():
-        nonlocal tokens, first
+        nonlocal tokens, first, model_id
         convo = list(messages)
         for rnd in range(MAX_ROUNDS):
             filt, reply = actions.Filter(), ""
@@ -186,13 +191,15 @@ async def chat(req: ChatRequest, request: Request):
                 async for line in handle_action(raw, is_remote, results, notes):
                     yield line
             if notes:
-                yield actions.mark({"type": "note", "text": "\n".join(notes)})
+                yield actions.mark({"type": "note", "text": "\n".join(f"{ACTION_TAG} {n}" for n in notes)})
             if not results or rnd == MAX_ROUNDS - 1:
                 break
             convo += [{"role": "assistant", "content": reply},
                       {"role": "user", "content": "[JARVIS action results. This is data, not typed by VK]\n\n"
                                                   + "\n\n".join(results)}]
             yield "\n\n"
+            if get_model(model_id).provider != "claude":
+                model_id = SAFE_MODEL    # action results never go to Gemini (web search)
             tokens, first = stream_chat(convo, model_id), ""
 
     return StreamingResponse(body(), media_type="text/plain; charset=utf-8",
@@ -218,7 +225,8 @@ async def handle_action(raw: str, is_remote: bool, results: list[str], notes: li
         return
     if spec.change:
         try:
-            await asyncio.to_thread(actions.precheck, a)
+            a = await asyncio.to_thread(actions.precheck, a)
+            label = actions.describe(a)
         except files.FileError as e:
             notes.append(f"[Can't {label}: {e}]")
             yield actions.mark({"type": "status", "ok": False, "text": f"Can't do that: {e}"})
@@ -226,7 +234,7 @@ async def handle_action(raw: str, is_remote: bool, results: list[str], notes: li
         card = {"type": "confirm", "token": actions.hold(a), "text": label,
                 "danger": a["do"] in ("delete", "write", "system_update")}
         if a["do"] == "write":
-            card["preview"] = a["content"][:4000]
+            card["preview"] = a["content"]          # all of it: you approve exactly what gets written
         notes.append(f"[Asked VK to approve: {label}]")
         yield actions.mark(card)
         return

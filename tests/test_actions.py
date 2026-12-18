@@ -92,3 +92,18 @@ def test_attachments_refuse_binary_and_broken_uploads():
         attach.load("x.png", "image/png", "not base64!!")
     with pytest.raises(attach.AttachError):
         attach.load("pic.bmp", "image/bmp", b64(b"BM....."))
+
+
+def test_card_shows_the_exact_target_of_a_link(tmp_path, monkeypatch):
+    from jarvis import files
+    h = tmp_path / "home"
+    (h / "Pictures").mkdir(parents=True)
+    (h / "Pictures" / "real.txt").write_text("x")
+    (h / "Pictures" / "nice-name.txt").symlink_to(h / "Pictures" / "real.txt")
+    monkeypatch.setattr(files, "HOME", h)
+    monkeypatch.setattr(files, "BROWSE_ROOTS", [h])
+    monkeypatch.setattr(files, "CONFIG_DIR", tmp_path / "cfg")
+    files.add_folder(str(h / "Pictures"))
+    a = actions.precheck({"do": "delete", "path": f"{h}/Pictures/../Pictures/nice-name.txt"})
+    assert a["path"] == str(h / "Pictures" / "nice-name.txt")
+    assert "a link" in actions.describe(a)

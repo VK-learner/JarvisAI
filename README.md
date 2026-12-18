@@ -51,7 +51,8 @@ voice ("George"). It lives as a small floating icon on the desktop and starts by
 5. **System update** opens a terminal on the Jetson's screen running `sudo apt update && sudo apt upgrade`;
    type your password there. It only works when you are at the Jetson (refused from other devices).
 
-Pictures and PDFs need Claude: with Gemini chosen, a message with one is answered by Claude Sonnet.
+Pictures, PDFs, attached files and action results always go to Claude (Sonnet if Gemini was chosen): Gemini can search
+the web, so a file's text could trick it into searching with your data in the query.
 
 When an answer is spoken, each sentence appears on screen as it is said. Code blocks appear at once and are
 not read out ("The code is on screen").

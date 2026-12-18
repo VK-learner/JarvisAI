@@ -113,14 +113,24 @@ def _root_of(p: Path) -> Path | None:
     return None
 
 
-def check(path: str, *, exists: bool = True, not_root: bool = False) -> Path:
-    """The real path for `path`, if JARVIS may touch it; otherwise FileError."""
+def check(path: str, *, exists: bool = True, not_root: bool = False, follow: bool = True) -> Path:
+    """The real path for `path`, if JARVIS may touch it; otherwise FileError.
+
+    follow=False: a link at the end of the path is the thing acted on (delete/rename/move the link itself,
+    never the file it points to)."""
     if not isinstance(path, str) or not path.strip():
         raise FileError("No path given")
     p = Path(path.strip()).expanduser()
     if not p.is_absolute():
         raise FileError(f"{path}: use a full path, like ~/Pictures/photo.jpg")
-    if exists:
+    if exists and not follow:
+        try:
+            p = p.parent.resolve(strict=True) / p.name
+        except OSError:
+            raise FileError(f"{nice(p.parent)} doesn't exist")
+        if p.name in ("", ".", "..") or not (p.exists() or p.is_symlink()):
+            raise FileError(f"{nice(p)} doesn't exist")
+    elif exists:
         try:
             p = p.resolve(strict=True)
         except OSError:
@@ -226,7 +236,7 @@ def read(path: str) -> str:
 
 # ---------- changes (only after VK presses Yes) ----------
 def trash(path: str) -> str:
-    p = check(path, not_root=True)
+    p = check(path, not_root=True, follow=False)
     r = subprocess.run(["gio", "trash", "--", str(p)], capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         raise FileError(f"Couldn't move {nice(p)} to the Trash: {r.stderr.strip() or 'gio failed'}")
@@ -234,24 +244,24 @@ def trash(path: str) -> str:
 
 
 def rename(path: str, new_name: str) -> str:
-    p = check(path, not_root=True)
+    p = check(path, not_root=True, follow=False)
     target = check(str(p.parent / _name(new_name)), exists=False)
     p.rename(target)
     return f"Renamed {nice(p)} to {target.name}"
 
 
-def _into(path: str, to: str) -> tuple[Path, Path]:
-    p = check(path, not_root=True)
+def _into(path: str, to: str, follow: bool = True) -> tuple[Path, Path]:
+    p = check(path, not_root=True, follow=follow)
     dest = check(to)
     if not dest.is_dir():
         raise FileError(f"{nice(dest)} is not a folder")
-    if dest == p or dest.is_relative_to(p):
+    if not p.is_symlink() and (dest == p or dest.is_relative_to(p)):
         raise FileError(f"Can't put {nice(p)} inside itself")
     return p, check(str(dest / p.name), exists=False)
 
 
 def move(path: str, to: str) -> str:
-    p, target = _into(path, to)
+    p, target = _into(path, to, follow=False)
     shutil.move(str(p), str(target))
     return f"Moved {nice(p)} to {nice(target.parent)}"
 
@@ -279,7 +289,7 @@ def write(path: str, content: str) -> str:
         raise FileError("That's too much text for one file")
     p = Path(path.strip()).expanduser() if isinstance(path, str) else None
     if p is not None and (p.exists() or p.is_symlink()):
-        p = check(path, not_root=True)
+        p = check(path, not_root=True)          # writes through a link only if its target is allowed too
         if p.is_dir():
             raise FileError(f"{nice(p)} is a folder")
         trash(str(p))                      # keep the old version in the Trash

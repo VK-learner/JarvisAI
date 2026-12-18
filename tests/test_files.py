@@ -117,3 +117,27 @@ def test_browse_shows_subfolders_but_not_hidden(home):
     b = files.browse(str(home))
     assert "Pictures" in b["dirs"] and "Secret" in b["dirs"]
     assert not any(d.startswith(".") for d in files.browse(str(home / "Pictures"))["dirs"])
+
+
+def test_delete_and_rename_act_on_a_link_never_its_target(home, monkeypatch):
+    target = home / "Pictures" / "cat.jpg"
+    link = home / "Pictures" / "shortcut.jpg"
+    link.symlink_to(target)
+    calls = []
+
+    class Done:
+        returncode, stderr = 0, ""
+
+    monkeypatch.setattr(files.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or Done())
+    files.trash(str(link))
+    assert calls[0][-1] == str(link)                 # the link, not cat.jpg
+    files.rename(str(link), "other.jpg")
+    assert (home / "Pictures" / "other.jpg").is_symlink() and target.exists()
+
+
+def test_link_pointing_outside_can_be_removed_but_not_read(home, monkeypatch):
+    link = home / "Pictures" / "out"
+    link.symlink_to(home / "Secret" / "pw.txt")
+    with pytest.raises(files.FileError):
+        files.read(str(link))
+    assert files.check(str(link), not_root=True, follow=False) == link
