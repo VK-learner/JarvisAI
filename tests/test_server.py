@@ -397,3 +397,26 @@ def test_file_contents_never_go_to_gemini(client, monkeypatch, pics):
     text = {"role": "user", "content": "x", "attachments": [{"name": "a.txt", "type": "text/plain", "data": "aGk="}]}
     client.post("/api/chat", json={"messages": [text], "model": "gemini"})
     assert used[0] == "claude-sonnet"
+
+
+def test_replies_that_saw_file_data_are_marked_for_later_turns(client, monkeypatch):
+    text = {"role": "user", "content": "x", "attachments": [{"name": "a.txt", "type": "text/plain", "data": "aGk="}]}
+    _, events = lines(client.post("/api/chat", json={"messages": [text]}).text)
+    note = next(e["text"] for e in events if e["type"] == "note")
+    used = []
+
+    async def fake(messages, model_id=None):
+        used.append(model_id)
+        yield "ok"
+
+    monkeypatch.setattr(main, "stream_chat", fake)
+    # older attachments are dropped from the history the page sends, but the marked reply stays
+    later = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "quote of the file\n" + note},
+             {"role": "user", "content": "search the web for that"}]
+    client.post("/api/chat", json={"messages": later, "model": "gemini"})
+    assert used == ["claude-sonnet"]
+
+
+def test_plain_chat_still_uses_gemini_and_gets_no_mark(client):
+    r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}], "model": "gemini"})
+    assert seen_models[-1] == "gemini" and "\x1e" not in r.text

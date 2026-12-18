@@ -25,6 +25,7 @@ MAX_TTS_CHARS = 1000                # the page sends one sentence at a time
 MAX_UPLOAD = 60 * 1024 * 1024       # all attachments in one request (base64)
 MAX_ROUNDS = 5                      # look-action rounds per question (list, then read, then answer...)
 ACTION_TAG = "[JARVIS action]"      # starts every action note kept in the chat history
+TAINT_NOTE = f"{ACTION_TAG} (this reply saw file contents)"
 SAFE_MODEL = "claude-sonnet"        # no web access: gets file contents and action results (never Gemini)
 
 app = FastAPI(title="JARVIS")
@@ -160,6 +161,9 @@ async def chat(req: ChatRequest, request: Request):
     async def body():
         nonlocal tokens, first, model_id
         convo = list(messages)
+        saw_data = tainted
+        if saw_data:   # this reply may quote file contents: mark it, so later questions skip Gemini too
+            yield actions.mark({"type": "note", "text": TAINT_NOTE})
         for rnd in range(MAX_ROUNDS):
             filt, reply = actions.Filter(), ""
             try:
@@ -190,6 +194,9 @@ async def chat(req: ChatRequest, request: Request):
             for raw in filt.raw:
                 async for line in handle_action(raw, is_remote, results, notes):
                     yield line
+            if results and not saw_data:
+                saw_data = True
+                yield actions.mark({"type": "note", "text": TAINT_NOTE})
             if notes:
                 yield actions.mark({"type": "note", "text": "\n".join(f"{ACTION_TAG} {n}" for n in notes)})
             if not results or rnd == MAX_ROUNDS - 1:
