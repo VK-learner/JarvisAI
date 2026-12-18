@@ -95,8 +95,17 @@ class Widget:
         display = Gdk.Display.get_default()
         win = self.icon_win.get_window()
         mon = display.get_monitor_at_window(win) if win else display.get_primary_monitor()
-        mon = mon or display.get_monitor(0)
-        return mon.get_workarea()  # excludes the top bar / dock
+        mon = mon or (display.get_monitor(0) if display.get_n_monitors() else None)
+        if mon:
+            return mon.get_workarea()  # excludes the top bar / dock
+        # No monitor yet: a remote desktop (RDP) login starts JARVIS before its screen exists.
+        # Use the screen size (or a common default) instead of crashing with no icon.
+        wa = Gdk.Rectangle()
+        screen = Gdk.Screen.get_default()
+        wa.x, wa.y = 0, 0
+        wa.width = (screen.get_width() if screen else 0) or 1920
+        wa.height = (screen.get_height() if screen else 0) or 1080
+        return wa
 
     def _icon_pos(self):
         wa = self._workarea()
